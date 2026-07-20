@@ -1,0 +1,15 @@
+{
+  "name": "ttt-vim",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Vim compatibility layer for the ttt editor, as a Lua plugin.",
+  "scripts": {
+    "prepare-ttt": "bash scripts/prepare-ttt.sh",
+    "pretest": "npm run prepare-ttt",
+    "test": "vitest run --root tests"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.7"
+  }
+}
