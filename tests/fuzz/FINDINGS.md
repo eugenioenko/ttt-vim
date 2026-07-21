@@ -63,7 +63,7 @@ delta-debugged to minimal repros. Each entry is a distinct bug class.
 
 ### B1 — `c` with zero-width motion doesn't enter insert mode
 
-**Class:** ttt-vim bug.
+**Class:** ttt-vim bug. **Fixed.**
 
 When the target motion covers zero characters (e.g. `ch` at column 0, `cl` at
 end of line on a one-char line), Vim still enters insert mode and deletes
@@ -73,7 +73,7 @@ Minimal repro: `["c","h"]` with cursor at column 0.
 
 ### B2 — `aw`/`aW` on whitespace doesn't include the following word
 
-**Class:** ttt-vim bug.
+**Class:** ttt-vim bug. **Fixed.**
 
 Vim's `aw` on a whitespace character includes the whitespace *plus* the adjacent
 word. ttt-vim's `aw` on whitespace only grabs the whitespace, leaving the word.
@@ -83,7 +83,7 @@ cursor on the space between `alpha` and `beta`.
 
 ### B3 — `dl` at last character is a no-op
 
-**Class:** ttt-vim bug.
+**Class:** ttt-vim bug. **Fixed.**
 
 `dl` (delete character under cursor via `d`+`l` motion) at the last character
 of a line does nothing in ttt-vim. Vim deletes the character.
@@ -92,7 +92,7 @@ Minimal repro: `["$","d","l"]`.
 
 ### B4 — `dk`/`ck` at top line operates instead of aborting
 
-**Class:** ttt-vim bug.
+**Class:** ttt-vim bug. **Fixed.**
 
 At line 1, `dk` should be a no-op (the `k` motion fails — there's no line
 above). ttt-vim performs a linewise delete of the current line instead.
@@ -101,33 +101,39 @@ Minimal repro: `["d","k"]` on a file with cursor on line 1.
 
 ### B5 — `{count}D`/`d{count}$` leaves spurious empty line
 
-**Class:** ttt-vim bug.
+**Class:** ttt-vim bug. **Fixed.**
 
 `2D` (or `d2$`) should delete from the cursor to end of the next line,
 collapsing the two lines. ttt-vim leaves an empty line behind.
 
 Minimal repro: `["2","D"]` on a multi-line file.
 
-### B6 — post-`u` cursor positioned one column too far right
+### B6 — post-`u` cursor positioned at end of restored range instead of start
 
-**Class:** ttt-vim bug.
+**Class:** documented model difference, *not* a plugin bug.
 
-After undo, ttt-vim places the cursor one column to the right of where Vim
-places it. The buffer content matches, but because subsequent edits start from
-a different position the divergence cascades.
+After undoing a delete, ttt places the cursor at the **end** of the restored
+range (VS Code behavior) while Vim places it at the **start**. The buffer
+content matches; only the cursor position diverges, which can cascade into
+different results for subsequent edits.
 
 Minimal repro: `["d","w","u"]` — after undo the cursor should return to the
-original position but is off by one.
+original position (Vim) but lands at the end of the restored word (ttt).
+
+This is a core editor design choice (`cursorAfterUndo` in
+`internal/core/undo/undo.go`), not a plugin-level bug. Users who prefer Vim
+behavior can set `"editor.undoCursorBeforeChange": true` in settings if that
+option is added in the future.
 
 ### B7 — reverse-repeat find (`,`) loses inclusivity under an operator
 
-**Class:** ttt-vim bug. Excluded from alphabet pending fix.
+**Class:** ttt-vim bug. **Fixed.**
 
 `d,` (delete to the reverse-repeat of the last `f`/`t`) should be inclusive
-(matching `d;` semantics). ttt-vim treats `,` as exclusive under operators,
+(matching `d;` semantics). ttt-vim treated `,` as exclusive under operators,
 deleting one character fewer than Vim.
 
 Minimal repro: `["f","a",",","d",","]` — the `d,` deletes one char short.
 
-`,` is excluded from `REPEAT_FIND` in the v1 alphabet so this doesn't generate
-noise.
+Fixed by routing `;`/`,` in operator-pending mode through `run_find_operator`
+with direction-based inclusivity. `,` re-enabled in the fuzzer alphabet.
