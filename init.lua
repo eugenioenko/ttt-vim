@@ -3832,6 +3832,9 @@ do
 		search.pat = pat
 		search.compiled = compiled
 		search.dir = dir
+		if pat and editor.set_search then
+			editor.set_search(pat)
+		end
 	end
 
 	local function report_wrap(dir)
@@ -4434,6 +4437,9 @@ do
 				ttt.open_file(resolve_path(args))
 			end
 		elseif name == "noh" or name == "nohl" or name == "nohlsearch" then
+			if editor.clear_search then
+				editor.clear_search()
+			end
 			exec_or_warn("search.clearFind")
 		elseif name == "reg" or name == "registers" or name == "display" then
 			ex_registers()
