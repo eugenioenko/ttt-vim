@@ -5163,6 +5163,7 @@ ttt.register({
 })
 
 events.on("key.press", on_key)
+render_status()
 
 -- Deferred startup: read settings, then draw the initial status indicator. Both
 -- the settings API and set_status_item are only wired after WirePlugin runs
