@@ -3833,7 +3833,8 @@ do
 		search.compiled = compiled
 		search.dir = dir
 		if pat and editor.set_search then
-			editor.set_search(pat)
+			local re = pat:gsub("\\<", "\\b"):gsub("\\>", "\\b")
+			editor.set_search(re, true)
 		end
 	end
 
