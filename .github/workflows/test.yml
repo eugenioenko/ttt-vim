@@ -21,6 +21,11 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Install Vim (differential fuzzer oracle)
+        # tests/fuzz/differential.test.js compares ttt-vim against real Vim, so
+        # the suite needs `vim` on PATH.
+        run: sudo apt-get update && sudo apt-get install -y vim
+
       - name: Install test deps
         run: npm ci
 

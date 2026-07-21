@@ -7,7 +7,9 @@
   "scripts": {
     "prepare-ttt": "bash scripts/prepare-ttt.sh",
     "pretest": "npm run prepare-ttt",
-    "test": "vitest run --root tests"
+    "test": "vitest run --root tests",
+    "fuzz": "node tests/fuzz/fuzz.mjs",
+    "fuzz:shrink": "node tests/fuzz/shrink.mjs"
   },
   "devDependencies": {
     "vitest": "^4.1.7"

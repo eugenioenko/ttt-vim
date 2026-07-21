@@ -64,3 +64,31 @@ clones and builds ttt (see `.github/workflows/test.yml`).
 The plugin is one large `init.lua` by necessity: the ttt plugin sandbox cannot
 `require` sibling `.lua` files, so everything lives in one file, organized into
 `do … end` blocks (which also keep each scope under Lua 5.1's 200-local limit).
+
+### Differential fuzzer
+
+`tests/fuzz/` holds a seeded differential fuzzer that checks ttt-vim against
+**real Vim** as the oracle: it generates a random key sequence from a seed,
+replays it through both editors, and compares the saved files. Identical output
+⇒ spec-compliant; a divergence is a ttt-vim bug or a documented gap. See
+[`tests/fuzz/DESIGN.md`](tests/fuzz/DESIGN.md) for the architecture and
+[`tests/fuzz/FINDINGS.md`](tests/fuzz/FINDINGS.md) for what it has found.
+
+```sh
+npm run fuzz                       # seeds 1..200, ~8 actions each
+FUZZ_START=1 FUZZ_COUNT=500 npm run fuzz
+FUZZ_SEED=1337 npm run fuzz        # one seed, verbose (prints tokens + diff)
+```
+
+Requires `vim` on `PATH` (the oracle). Divergences are written as reproducible
+JSON reports under `tests/fuzz/reports/` (git-ignored) — each carries the seed,
+token stream, both outputs, and a diff, so a failure reproduces from its seed
+alone. The fuzzer is on-demand and not part of `npm test`; the deterministic
+fixed-sequence parity check (`tests/fuzz/differential.test.js`) is.
+
+To reduce a failing seed to a minimal repro:
+
+```sh
+node tests/fuzz/repro.mjs 40         # rerun one seed, print the diff
+npm run fuzz:shrink 40               # delta-debug it to a minimal token sequence
+```
