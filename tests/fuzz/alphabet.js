@@ -18,8 +18,7 @@ export const MOTIONS = ["h", "j", "k", "l", "w", "W", "b", "B", "e", "E", "0", "
 
 // Motions that consume a target character (f{c} etc.).
 export const FIND_MOTIONS = ["f", "F", "t", "T"];
-// `,` excluded: B7 — reverse-repeat loses inclusivity under operators (FINDINGS.md).
-export const REPEAT_FIND = [";"];
+export const REPEAT_FIND = [";", ","];
 
 // Operators composed with a motion / text object / doubled form.
 export const OPERATORS = ["d", "c", "y"];

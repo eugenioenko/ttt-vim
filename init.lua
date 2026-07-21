@@ -1193,7 +1193,10 @@ local function delete_to_end(n)
 	local cur = editor.cursor()
 	local last = clamp(cur.line + n - 1, 1, line_count())
 	yank_charwise(cur.line, cur.col, last, line_len(last) + 1, true)
-	editor.replace(cur.line, cur.col, last, line_len(last) + 1, "")
+	editor.replace(cur.line, cur.col, cur.line, line_len(cur.line) + 1, "")
+	if last > cur.line then
+		delete_lines(cur.line + 1, last)
+	end
 end
 
 -- p / P. A linewise register lands on a new line below/above; a charwise one
@@ -1973,6 +1976,17 @@ local function textobj_word(inner, big, count)
 		return cur.line, s, cur.line, e + 1, false
 	end
 
+	if cls == 0 then
+		e = extend_chunk(e)
+		for _ = 2, count do
+			while e < #r and is_blank(r[e + 1]) do
+				e = e + 1
+			end
+			e = extend_chunk(e)
+		end
+		return cur.line, s, cur.line, e + 1, false
+	end
+
 	for _ = 2, count do
 		while e < #r and is_blank(r[e + 1]) do
 			e = e + 1
@@ -2475,8 +2489,25 @@ local function run_motion_operator(tok, gprefix)
 	end
 	clear_operator()
 
+	if not gprefix and tok == "l" and kind == "exclusive"
+		and start.line == dest.line and start.col == dest.col then
+		local r = line_runes(start.line)
+		if #r > 0 and start.col <= #r then
+			kind = "inclusive"
+		end
+	end
+
+	if kind == "linewise" and start.line == dest.line
+		and not gprefix and (tok == "j" or tok == "k" or tok == "+" or tok == "-") then
+		return
+	end
+
 	local sl, sc, el, ec, linewise = motion_to_range(start, dest, kind)
 	if sl == nil then
+		if op == "c" then
+			editor.begin_undo_group()
+			begin_insert(payload)
+		end
 		return
 	end
 	apply_operator(op, sl, sc, el, ec, linewise, payload)
@@ -4949,6 +4980,12 @@ local function handle_normal(tok)
 		end
 		if FIND_KEYS[tok] then
 			state.find_pending = tok
+			return true
+		end
+		if (tok == ";" or tok == ",") and state.last_find then
+			local lf = state.last_find
+			local op_ch = (tok == ",") and REVERSE_FIND[lf.op] or lf.op
+			run_find_operator(op_ch, lf.ch)
 			return true
 		end
 		run_motion_operator(tok, false)
