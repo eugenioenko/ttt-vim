@@ -3,11 +3,11 @@
 A Vim compatibility layer for ttt, implemented entirely as a Lua plugin.
 Tracks [issue #386](https://github.com/eugenioenko/ttt/issues/386).
 
-> **Requires ttt 1.1.0 or newer.** The plugin depends on core changes that ship
+> **Requires ttt 1.4.0 or newer.** The plugin depends on core changes that ship
 > in 1.1.0 — the key interceptor's precedence over Escape (needed to leave
-> insert mode) and the `ttt.command_line` API (needed for `:` and `/`). On
-> older builds Esc will not return you to normal mode and the command line will
-> not open.
+> insert mode) and the `ttt.command_line` API (needed for `:` and `/`) — and on
+> the editor/API surface shipping with 1.4.0. The manifest declares `api: 3`,
+> so older builds refuse to load it.
 
 ## Status
 
@@ -291,6 +291,8 @@ Counts on insert-entry commands work off the same change log: `3i`, `5a` and
 | `d/pat` `c/pat` `y/pat` | A search is an ordinary exclusive charwise motion, so it is a valid operator target. `.` repeats it against the *next* match, as in Vim. |
 
 The preview only moves the cursor and scrolls; it never edits the buffer.
+Matches are highlighted editor-wide through `editor.set_search` (feature
+detected, so older ttt builds skip highlighting); `:noh` clears them.
 Search is case sensitive by default; `\c` anywhere in the pattern makes that
 one search case insensitive, `\C` forces it back on.
 
@@ -305,7 +307,7 @@ one search case insensitive, `\C` forces it back on.
 | `:q!` | Quit immediately, discarding changes |
 | `:wq` `:x` | Save, then quit |
 | `:e {file}` | Open a file in a new tab |
-| `:noh` | Clear the find highlights (`search.clearFind`) |
+| `:noh` | Clear search highlights (`editor.clear_search`, then `search.clearFind`) |
 | `:reg` | Show the registers |
 | `:marks` | Show the marks |
 | `:s/…` | Substitute (below) |
@@ -368,9 +370,7 @@ Rejected with an error, never guessed at:
 - `\@=` `\@!` and the rest of the lookaround family
 - `\%(` groups, `\zs`, `\ze`
 - `\<` or `\>` anywhere except the pattern edges
-- a replacement containing `
-` or `
-` (a substitution cannot split a line)
+- a replacement containing `\r` or `\n` (a substitution cannot split a line)
 
 Two further deviations worth knowing:
 
@@ -427,9 +427,6 @@ reachable from the tab bar, the File menu and the command palette.
   model, and `editor.quit` is the command that already prompts on unsaved
   changes. `:q!` goes through `ttt.quit()`, since no force-quit command is
   registered.
-- **Search matches are not highlighted.** There is no plugin API for adding
-  editor highlights, so `/` moves the cursor and nothing more. `:noh` delegates
-  to `search.clearFind`, which clears core's own find highlights.
 - **`:s` cannot add or remove lines.** The replacement is applied with
   `editor.set_line`, so `\r` in a replacement is rejected rather than splitting
   the line.
@@ -591,26 +588,19 @@ error first when a binding mysteriously does nothing.
 
 ## Development
 
+See the README for how `npm test` and `npm run fuzz` resolve a ttt binary. A
+manual probe:
+
 ```sh
-make build
-bin/ttt --size 100x30 --plugin plugins/vim/init.lua file.txt \
+bin/ttt --size 100x30 --plugin /abs/path/to/ttt-vim/init.lua /abs/path/file.txt \
   --exec "wait 300; type ihello; key esc; wait 100; screenshot /tmp/s.txt; quit"
 ```
 
-Note that running from the repo root also auto-discovers `plugins/vim/` and
-raises a one-time permission dialog — for the *discovered* copy, which is a
-second instance alongside the `--plugin` one. That modal swallows every
-keystroke, so a manual `--exec` probe launched from the repo root looks like the
-plugin is ignoring keys. Launch probes from a scratch directory (with an
-absolute `--plugin` path and an absolute file path) to avoid it; the functional
-tests run from `tests/functional/`, which has no `plugins/` dir, so they are
-unaffected.
-
-Tests:
-
-```sh
-cd tests/functional && npx vitest run vim-mode.test.js vim-motions.test.js \
-  vim-edits.test.js vim-operators.test.js vim-textobjects.test.js \
-  vim-visual.test.js vim-registers.test.js vim-macros.test.js \
-  vim-search.test.js vim-ex.test.js
-```
+If this checkout lives inside a plugin directory ttt scans (e.g.
+`~/.config/ttt/plugins/ttt-vim`), ttt also auto-discovers it and raises a
+one-time permission dialog — for the *discovered* copy, which is a second
+instance alongside the `--plugin` one. That modal swallows every keystroke, so
+a manual `--exec` probe launched from a scanned directory looks like the plugin
+is ignoring keys. Launch probes from a scratch directory (with absolute
+`--plugin` and file paths) to avoid it; the test suite runs from `tests/`,
+which ttt does not scan.
