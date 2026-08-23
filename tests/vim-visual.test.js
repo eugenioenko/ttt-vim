@@ -469,3 +469,10 @@ describe("vim visual: undo atomicity", () => {
     expect(lines(s, 2)).toEqual(["abcdef", "ghijkl"]);
   });
 });
+
+describe("vim visual: stray keys", () => {
+  it("z is ignored in visual mode and does not swallow the next key", () => {
+    const s = screenAfter(["y", "w", "v", "z", "p"], "The quick brown fox");
+    expect(line(s, 1)).toBe("The he quick brown fox");
+  });
+});

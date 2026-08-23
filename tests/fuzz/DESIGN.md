@@ -35,8 +35,10 @@ Five components:
 2. **ttt runner** — translates tokens to `--exec` steps (`type` for literal
    runs, `key` for named/modified keys), reusing `tests/env.js` + the
    `tui.js`-style harness. Ends by forcing normal mode and `:w`.
-3. **vim runner** — writes the tokens to a keystroke file and replays them with
-   `vim -u NONE -N -i NONE -s <keyfile> <input>` under a fixed option set.
+3. **vim runner** — streams the tokens as keystrokes into a real PTY (`script`)
+   so Vim records undo per command, exactly like an interactive session (see
+   "Real Vim (oracle)" below — `-s` typeahead merges undo blocks and produced
+   false divergences, tracked as C2).
 4. **Comparator** — normalizes both output files (trailing newline, see below)
    and byte-compares.
 5. **Reporter** — on divergence, prints `{ seed, tokens, out_ttt, out_vim,
@@ -47,17 +49,42 @@ Five components:
 ### Real Vim (oracle)
 
 ```sh
-vim -u NONE -N -i NONE -n -s keys.vim input.txt
+printf %b ':<keys>' | script -qec 'vim -u NONE -N -i NONE -n input.txt' /dev/null
 ```
 
 - `-u NONE` no vimrc, `-N` nocompatible, `-i NONE` no viminfo, `-n` no swap.
-- `-s keys.vim` replays the file **as literal keystrokes** through every mode —
-  this is why it beats `:normal` (which can't do insert-mode, multi-key waits,
-  or ex commands cleanly).
-- The keystroke file must end with a return-to-normal-and-save tail, e.g.
-  `<Esc><Esc>:wq!<CR>` (encode `<Esc>` as byte `0x1b`, `<CR>` as `0x0d`).
-- Force option parity up front, either via `--cmd 'set ...'` flags or by
-  prepending `:set ...<CR>` to the key file (before the fuzzed body).
+- `script` (util-linux) allocates a real PTY, so the keystrokes arrive exactly
+  as if a user typed them interactively. **Why a PTY and not `-s <keyfile>`:**
+  `vim -s` feeds its script as *typeahead*, and Vim merges consecutive edits
+  into a single undo block for typeahead input (verified with `:undolist`).
+  Interactive Vim — through a PTY or a terminal — records each command as its
+  own undo block. The fuzzer replays keys a user would type, so the oracle must
+  behave like interactive Vim; `-s` made `u`/`Ctrl-R` parity impossible and
+  reported false divergences (class C2 in FINDINGS.md).
+- The keyfile stream is `:set <options><CR>` + fuzzed body + a
+  return-to-normal-and-save tail (`<Esc><Esc>:wq!<CR>`, `<Esc>` = byte `0x1b`,
+  `<CR>` = `0x0d`).
+- **Chunked burst delivery.** The keyfile is piped in bursts, split after every
+  `u` and `Ctrl-R` (`0x12`) byte with ~15 ms gaps. Vim processes an entire input
+  burst as one batch: a redo (`Ctrl-R`) that lands in the same batch as the undo
+  (`u`) it replays is silently dropped. A sub-10 ms gap restores it — a user
+  types slower than a pipe, so the oracle inserts the gap.
+- **`<Esc>` disambiguation.** Piped at full speed, `<Esc>` immediately followed
+  by `O` or `[` is parsed as an SS3/CSI escape *sequence* (a function key), not
+  two keypresses. `disambiguateEsc()` inserts `<C-\><C-N>` between them — a
+  no-op that asserts normal mode — so Vim sees the two discrete keys. The
+  inserted `0x1c` byte is harmless only because the chunked delivery delays it
+  until after Vim has set raw mode (ISIG off); before that, `0x1c` from a PTY
+  line discipline with ISIG enabled delivers SIGQUIT.
+- **Byte quoting.** Keyfile bytes are shell-escaped as `\xHH` (printf `%b` hex
+  escapes). Never octal: `%b` parses up to three octal digits, so `\015` (CR)
+  followed by `3` becomes octal 0153 = `'k'` — the CR *and* the count digit
+  silently vanish, and count-prefixed keys no-op (this exact corruption was the
+  "3x" divergence fixed in the oracle).
+- `script`'s typescript goes to `/dev/null` and the PTY screen output to the
+  stdout pipe; Vim must exit via the typed `:wq!` — a timeout guards a replay
+  that leaves Vim waiting for a key. The embedded command and input path are
+  shell-escaped (`shq`) because `script -c` runs its command through a shell.
 
 ### ttt-vim
 
@@ -164,7 +191,8 @@ tests/fuzz/
   differential.test.js vitest: for seed in batch → generate → run both → compare
 ```
 
-Prereq: real Vim must be on PATH (local dev has Vim 8.2; CI must install it).
+Prereq: real Vim must be on PATH (local dev has Vim 8.2; CI must install it),
+plus `script` from util-linux for the PTY.
 
 ## Phasing
 

@@ -89,22 +89,44 @@ local function shift_marks(after, delta, collapse_from, collapse_to, collapse_co
 	end
 end
 
+-- The undo-position bookkeeping lives in state.vimUndo, filled in below once
+-- the line helpers exist; the shim only calls it at runtime.
+
 local editor = setmetatable({
+	begin_undo_group = function(l, c)
+		if l == nil then
+			local cur = raw_editor.cursor()
+			l, c = cur.line, cur.col
+		end
+		state.vimUndo.begin(l, c)
+		return raw_editor.begin_undo_group()
+	end,
 	insert = function(l, c, text)
+		state.vimUndo.edited()
 		state.marks["."] = { line = l, col = c }
 		shift_marks(l, count_newlines(text))
 		return raw_editor.insert(l, c, text)
 	end,
 	replace = function(sl, sc, el, ec, text)
+		state.vimUndo.edited()
 		state.marks["."] = { line = sl, col = sc }
 		shift_marks(el, count_newlines(text) - (el - sl), sl, el, sc)
 		return raw_editor.replace(sl, sc, el, ec, text)
 	end,
 	set_line = function(l, text)
+		state.vimUndo.edited()
 		state.marks["."] = { line = l, col = 1 }
 		return raw_editor.set_line(l, text)
 	end,
 }, { __index = raw_editor })
+
+-- Defined after the constructor: gopher-lua resolves self-references inside a
+-- table literal as nil, so end_undo_group must capture the table by value.
+editor.end_undo_group = function(insert)
+	local cur = editor.cursor()
+	state.vimUndo.end_group(insert, cur.line, cur.col)
+	return raw_editor.end_undo_group()
+end
 
 local MODE_LABELS = {
 	normal = "-- NORMAL --",
@@ -314,6 +336,75 @@ local function first_non_blank(l)
 	return 1
 end
 
+-- One entry per core undo step: begin() takes the cursor position when the
+-- group opens (Vim's "change start"), end_group() pushes only for groups that
+-- actually edited, and step_back/step_forward restore that position, clamped.
+do
+	local groups, ptr, pending = {}, 0, nil
+	state.vimUndo = {}
+
+	function state.vimUndo.begin(l, c)
+		pending = { line = l, col = c }
+	end
+
+	function state.vimUndo.edited()
+		if pending then
+			pending.edited = true
+		end
+	end
+
+	function state.vimUndo.end_group(insert, al, ac)
+		if not pending then
+			return
+		end
+		local p = pending
+		pending = nil
+		if not p.edited then
+			return
+		end
+		while #groups > ptr do
+			table.remove(groups)
+		end
+		groups[#groups + 1] = { line = p.line, col = p.col, after_line = al, after_col = ac, insert = insert }
+		ptr = #groups
+	end
+
+	-- Core-owned undo steps (clipboard paste) get a synthetic entry.
+	function state.vimUndo.push(l, c, al, ac)
+		while #groups > ptr do
+			table.remove(groups)
+		end
+		groups[#groups + 1] = { line = l, col = c, after_line = al, after_col = ac }
+		ptr = #groups
+	end
+
+	function state.vimUndo.step_back()
+		if ptr == 0 then
+			return false
+		end
+		local g = groups[ptr]
+		ptr = ptr - 1
+		ttt.exec_command("editor.undo")
+		move_to(g.line, g.col)
+		return true
+	end
+
+	function state.vimUndo.step_forward()
+		if ptr >= #groups then
+			return false
+		end
+		ptr = ptr + 1
+		local g = groups[ptr]
+		ttt.exec_command("editor.redo")
+		if g.insert then
+			move_to(g.line, g.col)
+		else
+			move_to(g.after_line or g.line, g.after_col or g.col)
+		end
+		return true
+	end
+end
+
 local function last_non_blank(l)
 	local r = line_runes(l)
 	for i = #r, 1, -1 do
@@ -455,10 +546,12 @@ end
 local function word_back(count, big)
 	local cur = editor.cursor()
 	local w = walker(cur.line, cur.col)
+	local moved = false
 	for _ = 1, count do
 		if not w:back() then
 			break
 		end
+		moved = true
 		while not w:empty() and (class_of(w:ch(), big) or 0) == 0 do
 			if not w:back() then
 				break
@@ -472,6 +565,7 @@ local function word_back(count, big)
 		end
 	end
 	move_to(w.l, w.c)
+	return moved
 end
 
 -- e / E and ge / gE: scan for the next/previous end-of-word position.
@@ -496,6 +590,9 @@ end
 -- does not permanently shorten the column.
 local function vertical(dir, count)
 	local cur = editor.cursor()
+	if (dir < 0 and cur.line <= 1) or (dir > 0 and cur.line >= line_count()) then
+		return false
+	end
 	local goal = state.goal or cur.col
 	local l = clamp(cur.line + dir * count, 1, line_count())
 	local r = line_runes(l)
@@ -510,7 +607,23 @@ end
 
 local function paragraph(dir, count)
 	local n = line_count()
-	local l = editor.cursor().line
+	local cur = editor.cursor()
+	-- Vim's counted `{` from the end of the top paragraph fails: with no
+	-- paragraph boundary above, the search goes nowhere (5{ stays). A plain
+	-- `{` from EOL still goes to the paragraph start.
+	if dir < 0 and count > 1 then
+		local above = false
+		for probe = cur.line - 1, 1, -1 do
+			if (editor.get_line(probe) or "") == "" then
+				above = true
+				break
+			end
+		end
+		if not above and (editor.get_line(cur.line) or "") ~= "" and cur.col >= #line_runes(cur.line) then
+			return false
+		end
+	end
+	local l = cur.line
 	for _ = 1, count do
 		local probe = l + dir
 		while probe >= 1 and probe <= n do
@@ -522,6 +635,7 @@ local function paragraph(dir, count)
 		l = clamp(probe, 1, n)
 	end
 	move_to(l, 1)
+	return true
 end
 
 -- f/F/t/T. `skip_adjacent` is used when repeating a till-motion so `;` after
@@ -549,6 +663,9 @@ local function find_char(op, ch, count, skip_adjacent)
 		end
 		pos = pos + dir
 	end
+	-- A failed find discards the register prefix in Vim: `"cFo` with no `o`
+	-- behind the cursor leaves the unnamed register for the next `p`.
+	state.register = nil
 end
 
 local REVERSE_FIND = { f = "F", F = "f", t = "T", T = "t" }
@@ -556,7 +673,7 @@ local REVERSE_FIND = { f = "F", F = "f", t = "T", T = "t" }
 local function repeat_find(count, reverse)
 	local last = state.last_find
 	if not last then
-		return
+		return false
 	end
 	local op = reverse and REVERSE_FIND[last.op] or last.op
 	find_char(op, last.ch, count, op == "t" or op == "T")
@@ -691,6 +808,11 @@ end
 -- Motion table
 -- ---------------------------------------------------------------------------
 
+-- Export table for the text-object/motion helpers defined later: the main
+-- chunk sits at Lua 5.1's 200-local ceiling, so they live as fields here
+-- rather than chunk-level locals (the vim6 pattern).
+local vim6 = {}
+
 local MOTIONS = {
 	["h"] = function(n)
 		local cur = editor.cursor()
@@ -701,16 +823,24 @@ local MOTIONS = {
 		move_to(cur.line, cur.col + n)
 	end,
 	["j"] = function(n)
-		vertical(1, n)
+		return vertical(1, n)
 	end,
 	["k"] = function(n)
-		vertical(-1, n)
+		return vertical(-1, n)
 	end,
 	["+"] = function(n)
-		goto_line(editor.cursor().line + n)
+		local l = editor.cursor().line
+		if l >= line_count() then
+			return false
+		end
+		goto_line(l + n)
 	end,
 	["-"] = function(n)
-		goto_line(editor.cursor().line - n)
+		local l = editor.cursor().line
+		if l <= 1 then
+			return false
+		end
+		goto_line(l - n)
 	end,
 	["0"] = function()
 		move_to(editor.cursor().line, 1)
@@ -726,6 +856,10 @@ local MOTIONS = {
 		-- Vim keeps the cursor glued to the line end for subsequent j/k.
 		state.goal = math.huge
 	end,
+	["_"] = function(n)
+		local l = clamp(editor.cursor().line + n - 1, 1, line_count())
+		move_to(l, first_non_blank(l))
+	end,
 	["w"] = function(n)
 		word_forward(n, false)
 	end,
@@ -733,10 +867,10 @@ local MOTIONS = {
 		word_forward(n, true)
 	end,
 	["b"] = function(n)
-		word_back(n, false)
+		return word_back(n, false)
 	end,
 	["B"] = function(n)
-		word_back(n, true)
+		return word_back(n, true)
 	end,
 	["e"] = function(n)
 		word_end(n, false, false)
@@ -749,10 +883,16 @@ local MOTIONS = {
 		goto_line(had_count and n or line_count())
 	end,
 	["{"] = function(n)
-		paragraph(-1, n)
+		return paragraph(-1, n)
 	end,
 	["}"] = function(n)
 		paragraph(1, n)
+	end,
+	["("] = function(n)
+		return vim6.sentence_motion(-1, n)
+	end,
+	[")"] = function(n)
+		return vim6.sentence_motion(1, n)
 	end,
 	["%"] = function()
 		ttt.exec_command("editor.goToMatchingBracket")
@@ -767,10 +907,10 @@ local MOTIONS = {
 		screen_line("L", n)
 	end,
 	[";"] = function(n)
-		repeat_find(n, false)
+		return repeat_find(n, false)
 	end,
 	[","] = function(n)
-		repeat_find(n, true)
+		return repeat_find(n, true)
 	end,
 	["ctrl-d"] = function(n)
 		scroll_page(1, n, true)
@@ -974,7 +1114,7 @@ local function leave_insert()
 		editor.set_cursor(cur.line, cur.col - 1)
 	end
 	clamp_cursor()
-	editor.end_undo_group()
+	editor.end_undo_group(true)
 end
 
 -- ---------------------------------------------------------------------------
@@ -1188,14 +1328,26 @@ local function change_lines(sl, el, ctx)
 end
 
 -- Delete from the cursor to the end of line (cur.line + n - 1), joining the
--- lines in between. `2D` on "aaa"/"bbb" leaves a single empty line, as in Vim.
+-- lines in between. When the range spans lines, the block must consume the
+-- end line's newline too: `2D` on "aaa"/"bbb" collapses both lines instead of
+-- leaving an empty one where the cursor was. A cursor at column 1 deletes the
+-- whole block in one replace (the next line slides up); a cursor mid-line
+-- trims its line first, then drops the lines below.
 local function delete_to_end(n)
 	local cur = editor.cursor()
 	local last = clamp(cur.line + n - 1, 1, line_count())
 	yank_charwise(cur.line, cur.col, last, line_len(last) + 1, true)
-	editor.replace(cur.line, cur.col, cur.line, line_len(cur.line) + 1, "")
 	if last > cur.line then
-		delete_lines(cur.line + 1, last)
+		if cur.col > 1 then
+			editor.replace(cur.line, cur.col, cur.line, line_len(cur.line) + 1, "")
+			delete_lines(cur.line + 1, last)
+		elseif last < line_count() then
+			editor.replace(cur.line, 1, last + 1, 1, "")
+		else
+			editor.replace(cur.line, 1, last, line_len(last) + 1, "")
+		end
+	else
+		editor.replace(cur.line, cur.col, cur.line, line_len(cur.line) + 1, "")
 	end
 end
 
@@ -1261,6 +1413,8 @@ local function paste_clipboard(count, after)
 	editor.set_cursor(cur.line, col)
 	for _ = 1, count do
 		ttt.exec_command("editor.paste")
+		local c2 = editor.cursor()
+		state.vimUndo.push(cur.line, col, c2.line, c2.col)
 	end
 	clamp_cursor()
 end
@@ -1576,7 +1730,9 @@ local EDITS = {
 	end,
 	["S"] = function(n)
 		local cur = editor.cursor()
-		editor.begin_undo_group()
+		-- Vim parks the cursor on the first non-blank before `S` runs, and the undo
+		-- header captures that -- except a press at column 1 keeps column 1.
+		editor.begin_undo_group(cur.line, cur.col == 1 and 1 or first_non_blank(cur.line))
 		change_lines(cur.line, cur.line + n - 1, entry_ctx("S", n, 1))
 	end,
 	-- Vim's `Y` is a synonym for `yy`; ttt follows Neovim's default of `y$`,
@@ -1624,13 +1780,17 @@ local EDITS = {
 
 	["u"] = function(n)
 		for _ = 1, n do
-			ttt.exec_command("editor.undo")
+			if not state.vimUndo.step_back() then
+				break
+			end
 		end
 		clamp_cursor()
 	end,
 	["ctrl-r"] = function(n)
 		for _ = 1, n do
-			ttt.exec_command("editor.redo")
+			if not state.vimUndo.step_forward() then
+				break
+			end
 		end
 		clamp_cursor()
 	end,
@@ -1669,6 +1829,7 @@ local MOTION_KIND = {
 	["H"] = "linewise",
 	["M"] = "linewise",
 	["L"] = "linewise",
+	["_"] = "linewise",
 	["ctrl-d"] = "linewise",
 	["ctrl-u"] = "linewise",
 	["ctrl-f"] = "linewise",
@@ -1729,7 +1890,7 @@ end
 -- editor.replace. Only `c` leaves the undo group open, because it hands off to
 -- insert mode and leave_insert() closes it -- that is what makes `cwfoo<Esc>`
 -- one undo step.
-local function apply_operator(op, sl, sc, el, ec, linewise, payload)
+local function apply_operator(op, sl, sc, el, ec, linewise, payload, doubled, press_col)
 	local n = line_count()
 	sl = clamp(sl, 1, n)
 	el = clamp(el, 1, n)
@@ -1753,7 +1914,30 @@ local function apply_operator(op, sl, sc, el, ec, linewise, payload)
 		return
 	end
 
-	editor.begin_undo_group()
+	if op == "d" or op == "c" then
+		if linewise then
+			-- Vim's undo cursor for linewise deletes/changes: doubled forms (dd,
+			-- cc) park on the first non-blank of the start line -- except a
+			-- press at column 1 -- while motion forms (d2j, cG) keep the press
+			-- column.
+			if press_col then
+				local uc = press_col
+				if doubled and press_col ~= 1 then
+					uc = first_non_blank(sl)
+				end
+				editor.begin_undo_group(sl, uc)
+			else
+				editor.begin_undo_group()
+			end
+		else
+			-- Charwise deletes/changes undo to the range start, not the press
+			-- column: Vim parks the cursor at oap->start, so d0 from column 5
+			-- undoes to column 1.
+			editor.begin_undo_group(sl, sc)
+		end
+	else
+		editor.begin_undo_group()
+	end
 
 	if op == "d" then
 		if linewise then
@@ -1763,7 +1947,15 @@ local function apply_operator(op, sl, sc, el, ec, linewise, payload)
 			move_to(l, first_non_blank(l))
 		else
 			yank_charwise(sl, sc, el, ec, true)
-			editor.replace(sl, sc, el, ec, "")
+			if el > sl and ec == line_len(el) + 1 and sc == 1 and el < n then
+				-- Charwise range ending at EOL of a later line from column 1
+				-- (`d2$` at line start): delete the whole block in one replace
+				-- so the end line's newline goes with it, instead of leaving
+				-- an empty line where the cursor was.
+				editor.replace(sl, 1, el + 1, 1, "")
+			else
+				editor.replace(sl, sc, el, ec, "")
+			end
 			editor.set_cursor(sl, sc)
 			clamp_cursor()
 		end
@@ -1777,6 +1969,14 @@ local function apply_operator(op, sl, sc, el, ec, linewise, payload)
 			change_lines(sl, el, ctx)
 		else
 			yank_charwise(sl, sc, el, ec, true)
+			-- Unlike `d`, a change keeps the end line separate: `2c$` from
+			-- column 1 must not consume the end line's newline, and a range
+			-- ending in column 1 (`c3b`) must leave the end line empty but
+			-- present rather than joining it to the start line.
+			if el > sl and ec == 1 then
+				el = el - 1
+				ec = line_len(el) + 1
+			end
 			editor.replace(sl, sc, el, ec, "")
 			editor.set_cursor(sl, sc)
 			begin_insert(ctx)
@@ -1827,12 +2027,12 @@ local function probe_motion(fn, n, had_count)
 	local start = editor.cursor()
 	local saved_goal = state.goal
 	state.probing = true
-	fn(n, had_count)
+	local ok = fn(n, had_count)
 	state.probing = false
 	local dest = editor.cursor()
 	editor.set_cursor(start.line, start.col)
 	state.goal = saved_goal
-	return start, dest
+	return start, dest, ok ~= false
 end
 
 -- Vim: "When using the `w` motion with an operator and the last word moved over
@@ -1880,6 +2080,13 @@ local function motion_to_range(start, dest, kind)
 		sc = ec
 		el = tl
 		ec = tc
+		-- A backward range that started in column 1 (`d3b` from a line start)
+		-- must not consume the start line's newline: Vim keeps the start line
+		-- intact and deletes only the text above it.
+		if ec == 1 and sc > 1 and el > sl then
+			el = el - 1
+			ec = line_len(el) + 1
+		end
 	end
 
 	if kind == "inclusive" then
@@ -1941,7 +2148,8 @@ end
 
 -- iw/aw/iW/aW. Vim counts *chunks* for `iw` (a whitespace run is a chunk of its
 -- own) and whole words-with-their-whitespace for `aw`.
-local function textobj_word(inner, big, count)
+do
+	vim6.textobj_word = function(inner, big, count)
 	local cur = editor.cursor()
 	local r = line_runes(cur.line)
 	if #r == 0 then
@@ -1957,54 +2165,139 @@ local function textobj_word(inner, big, count)
 		e = e + 1
 	end
 
-	local function extend_chunk(from)
-		if from >= #r then
-			return from
+	-- The walkers cross line boundaries: Vim counts character-class words
+	-- across the whole buffer (fuzzer finding C5). The final phantom line has
+	-- no runes, so rune_at returns nil there and the walk ends naturally.
+	local total = line_count()
+	local function rune_at(l, c)
+		if l > total then
+			return nil
 		end
-		local c2 = class_of(r[from + 1], big)
-		local j = from + 1
-		while j < #r and class_of(r[j + 1], big) == c2 do
-			j = j + 1
+		local rl = line_runes(l)
+		return rl[c]
+	end
+	local function next_word_start(l, c)
+		while true do
+			local ch = rune_at(l, c)
+			if ch == nil then
+				if l >= total then
+					return nil
+				end
+				l = l + 1
+				c = 1
+			elseif is_blank(ch) or (not big and class_of(ch, false) == 2) then
+				-- Vim's `iw` words are iskeyword runs: punctuation is a
+				-- separator, not a word. `iW` (big) treats non-blanks as words.
+				c = c + 1
+			else
+				return l, c
+			end
 		end
-		return j
+	end
+	local function word_end_of(l, c)
+		local cls2 = class_of(rune_at(l, c), big)
+		while true do
+			local nch = rune_at(l, c + 1)
+			if nch == nil or is_blank(nch) or class_of(nch, big) ~= cls2 then
+				return l, c
+			end
+			c = c + 1
+		end
+	end
+	local function buffer_end()
+		for l = total, 1, -1 do
+			local rl = line_runes(l)
+			if #rl > 0 then
+				return l, #rl + 1
+			end
+		end
+		return cur.line, 1
 	end
 
 	if inner then
-		for _ = 2, count do
-			e = extend_chunk(e)
+		if count == 1 then
+			return cur.line, s, cur.line, e + 1, false
 		end
-		return cur.line, s, cur.line, e + 1, false
+		-- Vim's counted inner word (verified empirically against Vim 8.2 on
+		-- the fuzz corpus): walk count-1 iterations; odd iterations land on
+		-- the last separator before the next word, even iterations on the
+		-- next word's last character. A line break lands on the next word's
+		-- last character directly. (Counts >= 22 that cross a line are one
+		-- position off on even counts -- documented in FINDINGS.md C5.)
+		local pl, pc = cur.line, e
+		for _ = 1, count - 1 do
+			local nch = rune_at(pl, pc + 1)
+			if nch == nil and pl < total then
+				local nl, nc = next_word_start(pl + 1, 1)
+				if not nl then
+					break
+				end
+				pl, pc = word_end_of(nl, nc)
+			elseif nch == nil or is_blank(nch) or (not big and class_of(nch, false) == 2) then
+				if nch == nil or is_blank(nch) then
+					local nl, nc = next_word_start(pl, pc + 1)
+					if not nl then
+						break
+					end
+					pl, pc = nl, nc - 1
+					if pc < 1 then
+						pl, pc = nl - 1, line_len(nl - 1) + 1
+					end
+				else
+					pl, pc = pl, pc + 1
+					local rr = line_runes(pl)
+					while pc < #rr and class_of(rr[pc + 1], false) == 2 do
+						pc = pc + 1
+					end
+				end
+			else
+				pl, pc = word_end_of(pl, pc + 1)
+			end
+		end
+		return cur.line, s, pl, pc + 1, false
 	end
 
 	if cls == 0 then
-		e = extend_chunk(e)
-		for _ = 2, count do
-			while e < #r and is_blank(r[e + 1]) do
-				e = e + 1
+		local wl, wc = next_word_start(cur.line, e + 1)
+		if wl then
+			for _ = 2, count do
+				local wl2, wc2 = word_end_of(wl, wc)
+				wl, wc = next_word_start(wl2, wc2 + 1)
+				if not wl then
+					break
+				end
 			end
-			e = extend_chunk(e)
+			local el, ec = word_end_of(wl, wc)
+			return cur.line, s, el, ec + 1, false
 		end
 		return cur.line, s, cur.line, e + 1, false
 	end
 
+	local last_l, last_c = cur.line, e
 	for _ = 2, count do
-		while e < #r and is_blank(r[e + 1]) do
-			e = e + 1
+		local nl, nc = next_word_start(last_l, last_c + 1)
+		if not nl then
+			break
 		end
-		e = extend_chunk(e)
+		last_l, last_c = word_end_of(nl, nc)
 	end
 
-	local had_trailing = false
-	while e < #r and is_blank(r[e + 1]) do
-		e = e + 1
-		had_trailing = true
+	local tl, tc = last_l, last_c
+	while true do
+		local nch = rune_at(tl, tc + 1)
+		if nch == nil or not is_blank(nch) then
+			break
+		end
+		tc = tc + 1
 	end
+	local had_trailing = tc > last_c
 	if not had_trailing then
 		while s > 1 and is_blank(r[s - 1]) do
 			s = s - 1
 		end
 	end
-	return cur.line, s, cur.line, e + 1, false
+	return cur.line, s, tl, tc + 1, false
+	end
 end
 
 -- i"/a" and friends. Vim pairs quotes from the start of the line rather than
@@ -2079,33 +2372,48 @@ end
 
 local function textobj_block(inner, open, close, count)
 	local cur = editor.cursor()
-	local ol, oc = cur.line, cur.col
-	local cl, cc
-	local from_l, from_c = ol, oc
-	for i = 1, count do
+	local from_l, from_c = cur.line, cur.col
+	local ol, oc = find_unmatched(open, close, from_l, from_c, true)
+	if not ol then
+		-- Vim scans forward on the line for the next block when the cursor is
+		-- before it (fuzzer finding F2): `da(` on "foo(bar) qux" from column 1
+		-- deletes "(bar)".
+		local r = line_runes(from_l)
+		local j = from_c
+		while j <= #r and r[j] ~= open do
+			j = j + 1
+		end
+		if j > #r then
+			return nil
+		end
+		ol, oc = from_l, j
+	end
+	local cl, cc = find_unmatched(open, close, ol, oc, false)
+	if not cl then
+		return nil
+	end
+	for i = 2, count do
+		-- Only step outside this pair when another level is still wanted;
+		-- stepping unconditionally would leave `oc` one short of the real open
+		-- bracket for the common count-of-one case.
+		if oc > 1 then
+			from_l, from_c = ol, oc - 1
+		elseif ol > 1 then
+			from_l = ol - 1
+			from_c = math.max(1, line_len(from_l))
+		else
+			break
+		end
 		local nol, noc = find_unmatched(open, close, from_l, from_c, true)
 		if not nol then
-			return nil
+			break
 		end
 		ol, oc = nol, noc
 		local ncl, ncc = find_unmatched(open, close, ol, oc, false)
 		if not ncl then
-			return nil
+			break
 		end
 		cl, cc = ncl, ncc
-		-- Only step outside this pair when another level is still wanted;
-		-- stepping unconditionally would leave `oc` one short of the real open
-		-- bracket for the common count-of-one case.
-		if i < count then
-			if oc > 1 then
-				from_l, from_c = ol, oc - 1
-			elseif ol > 1 then
-				from_l = ol - 1
-				from_c = math.max(1, line_len(from_l))
-			else
-				break
-			end
-		end
 	end
 	if not cl then
 		return nil
@@ -2248,17 +2556,20 @@ local function textobj_paragraph(inner, count)
 	while s > 1 and blank(s - 1) == kind do
 		s = s - 1
 	end
-	while e < n and blank(e + 1) == kind do
+	local last = n - 1
+	while e < last and blank(e + 1) == kind do
 		e = e + 1
 	end
 
 	-- Each extra step swallows the next block, whose blank-ness alternates.
+	-- Vim: a count that overruns the available paragraphs aborts the whole
+	-- object (3dap on a 2-paragraph buffer deletes nothing).
 	local cur_kind = kind
 	local steps = inner and (count - 1) or count
 	for step = 1, steps do
 		local want = not cur_kind
 		local grew = false
-		while e < n and blank(e + 1) == want do
+		while e < last and blank(e + 1) == want do
 			e = e + 1
 			grew = true
 		end
@@ -2267,6 +2578,10 @@ local function textobj_paragraph(inner, count)
 			while s > 1 and blank(s - 1) == want do
 				s = s - 1
 			end
+			grew = true
+		end
+		if not grew then
+			return nil
 		end
 		cur_kind = want
 	end
@@ -2275,14 +2590,66 @@ end
 
 -- is/as. Sentences end at . ! or ? followed by closing quotes/brackets and then
 -- whitespace or end of line. Scoped to the paragraph around the cursor.
-local function textobj_sentence(inner, count)
+do
+	vim6.scan_sentence_starts = function(runes)
+	local starts = { 1 }
+	local i = 1
+	while i <= #runes do
+		local ch = runes[i]
+		if ch == "\n" and runes[i + 1] == "\n" then
+			-- A blank line ends a sentence in Vim even without punctuation,
+			-- and the blank line is itself the next sentence's start.
+			local j = i
+			while j <= #runes and runes[j] == "\n" do
+				j = j + 1
+			end
+			starts[#starts + 1] = i + 1
+			if j <= #runes then
+				starts[#starts + 1] = j
+			end
+			i = j
+		elseif ch == "." or ch == "!" or ch == "?" then
+			local dots = 1
+			while runes[i + dots] == ch do
+				dots = dots + 1
+			end
+			local j = i + dots
+			while j <= #runes and (runes[j] == '"' or runes[j] == "'" or runes[j] == ")" or runes[j] == "]") do
+				j = j + 1
+			end
+			if j > #runes then
+				break
+			end
+			if runes[j] == " " or runes[j] == "\t" or runes[j] == "\n" then
+				local after = j
+				while after <= #runes and (runes[after] == " " or runes[after] == "\t" or runes[after] == "\n") do
+					after = after + 1
+				end
+				-- Vim: a single period followed by whitespace and a lowercase
+				-- letter is an abbreviation ("e.g. foo"), not a sentence end;
+				-- an ellipsis ("yes... maybe") is always a sentence end.
+				if after <= #runes and ch == "." and dots == 1 and runes[after]:match("^[a-z]$") then
+					i = i + 1
+				else
+					if after <= #runes then
+						starts[#starts + 1] = after
+					end
+					i = after
+				end
+			else
+				i = i + 1
+			end
+		else
+			i = i + 1
+		end
+	end
+	return starts
+	end
+
+	vim6.paragraph_span = function(l)
 	local n = line_count()
-	local l = editor.cursor().line
 	local function blank(i)
 		return (editor.get_line(i) or "") == ""
-	end
-	if blank(l) then
-		return l, 1, l, 1, false
 	end
 	local ps, pe = l, l
 	while ps > 1 and not blank(ps - 1) do
@@ -2291,37 +2658,24 @@ local function textobj_sentence(inner, count)
 	while pe < n and not blank(pe + 1) do
 		pe = pe + 1
 	end
+	return ps, pe
+	end
+end
 
-	local runes, map = flatten(ps, pe)
+local function textobj_sentence(inner, count)
+	local n = line_count()
+	local l = editor.cursor().line
+	if (editor.get_line(l) or "") == "" then
+		return l, 1, l, 1, false
+	end
+
+	-- Sentences span paragraphs in Vim: a blank line just ends a sentence, so
+	-- the whole buffer is one flat scan. O(buffer) flatten per sentence op --
+	-- flagged in REFERENCE.md as a perf note.
+	local runes, map = flatten(1, n)
 	local off = flat_offset(map, editor.cursor().line, editor.cursor().col)
 
-	local starts = { 1 }
-	local i = 1
-	while i <= #runes do
-		local ch = runes[i]
-		if ch == "." or ch == "!" or ch == "?" then
-			local j = i + 1
-			while j <= #runes and (runes[j] == '"' or runes[j] == "'" or runes[j] == ")" or runes[j] == "]") do
-				j = j + 1
-			end
-			if j > #runes then
-				break
-			end
-			if runes[j] == " " or runes[j] == "\t" or runes[j] == "\n" then
-				while j <= #runes and (runes[j] == " " or runes[j] == "\t" or runes[j] == "\n") do
-					j = j + 1
-				end
-				if j <= #runes then
-					starts[#starts + 1] = j
-				end
-				i = j
-			else
-				i = i + 1
-			end
-		else
-			i = i + 1
-		end
-	end
+	local starts = vim6.scan_sentence_starts(runes)
 	starts[#starts + 1] = #runes + 1
 
 	local idx = 1
@@ -2343,7 +2697,7 @@ local function textobj_sentence(inner, count)
 	local function pos(k)
 		local m = map[k]
 		if not m then
-			return pe, line_len(pe) + 1
+			return n, line_len(n) + 1
 		end
 		return m[1], m[2]
 	end
@@ -2352,13 +2706,66 @@ local function textobj_sentence(inner, count)
 	return sl, sc, el, ec + 1, false
 end
 
+do
+	vim6.sentence_motion = function(dir, n)
+	local total = line_count()
+	local runes, map = flatten(1, total)
+	local off = flat_offset(map, editor.cursor().line, editor.cursor().col)
+	local starts = vim6.scan_sentence_starts(runes)
+	starts[#starts + 1] = #runes + 1
+	local last_real = map[#runes] and map[#runes][1] or 1
+
+	local function land_at(k)
+		if k > #runes then
+			-- The one-past-EOL target matters to operators: `d)` at the last
+			-- sentence deletes through its final character. Probing keeps the
+			-- unclamped position; the real run clamps like Vim's display does.
+			if state.probing then
+				editor.set_cursor(last_real, line_len(last_real) + 1)
+			else
+				move_to(last_real, line_len(last_real))
+			end
+			return true
+		end
+		local m = map[k]
+		move_to(m[1], m[2])
+		return true
+	end
+
+	if dir > 0 then
+		local idx
+		for i = 1, #starts do
+			if starts[i] > off then
+				idx = i
+				break
+			end
+		end
+		if not idx then
+			idx = #starts
+		end
+		return land_at(starts[math.min(idx + n - 1, #starts)])
+	end
+
+	for i = #starts, 1, -1 do
+		if starts[i] < off then
+			local idx = i - n + 1
+			if idx < 1 then
+				return false
+			end
+			return land_at(starts[idx])
+		end
+	end
+	return false
+	end
+end
+
 -- Second key after `i`/`a` in operator-pending mode.
 local TEXT_OBJECTS = {
 	["w"] = function(inner, count)
-		return textobj_word(inner, false, count)
+		return vim6.textobj_word(inner, false, count)
 	end,
 	["W"] = function(inner, count)
-		return textobj_word(inner, true, count)
+		return vim6.textobj_word(inner, true, count)
 	end,
 	['"'] = function(inner)
 		return textobj_quote(inner, '"')
@@ -2450,10 +2857,11 @@ local function run_linewise_operator()
 	local op = state.operator.op
 	local n = operator_count()
 	local payload = op_payload(op, n, { t = "linewise" })
-	local sl = editor.cursor().line
+	local cur = editor.cursor()
+	local sl = cur.line
 	local el = clamp(sl + n - 1, 1, line_count())
 	clear_operator()
-	apply_operator(op, sl, 1, el, 1, true, payload)
+	apply_operator(op, sl, 1, el, 1, true, payload, true, cur.col)
 end
 
 local function run_motion_operator(tok, gprefix)
@@ -2474,16 +2882,30 @@ local function run_motion_operator(tok, gprefix)
 	end
 
 	-- `cw` on a non-blank behaves like `ce`: Vim's own documented special case.
+	-- But it passes end_word the stop flag, so at a word end the first count
+	-- step stays put and `cw` changes only the character under the cursor.
 	if op == "c" and not gprefix and (tok == "w" or tok == "W") then
 		local r = line_runes(editor.cursor().line)
 		local ch = r[editor.cursor().col]
 		if ch ~= nil and not is_blank(ch) then
-			fn = MOTIONS[tok == "w" and "e" or "E"]
 			kind = "inclusive"
+			if walker(editor.cursor().line, editor.cursor().col):at_word_end(tok == "W") then
+				fn = function(cc)
+					if cc and cc > 1 then
+						word_end(cc - 1, tok == "W", false)
+					end
+				end
+			else
+				fn = MOTIONS[tok == "w" and "e" or "E"]
+			end
 		end
 	end
 
-	local start, dest = probe_motion(fn, n, had)
+	local start, dest, ok = probe_motion(fn, n, had)
+	if not ok then
+		clear_operator()
+		return
+	end
 	if not gprefix and (tok == "w" or tok == "W") then
 		dest = clip_word_motion(start, dest)
 	end
@@ -2510,7 +2932,7 @@ local function run_motion_operator(tok, gprefix)
 		end
 		return
 	end
-	apply_operator(op, sl, sc, el, ec, linewise, payload)
+	apply_operator(op, sl, sc, el, ec, linewise, payload, false, start.col)
 end
 
 local function run_find_operator(op_char, ch)
@@ -3201,7 +3623,9 @@ local function handle_visual(tok)
 		return true
 	end
 
-	if tok == "g" or tok == "z" then
+	-- Vim has no z-commands in visual mode: z must be ignored, not armed as a
+	-- pending prefix that swallows the next key (fuzzer finding C6).
+	if tok == "g" then
 		state.pending = tok
 		return true
 	end
@@ -3405,7 +3829,6 @@ local REPEAT_TEXT = { i = true, I = true, a = true, A = true, o = true, O = true
 -- releases its registers at `end`; without it the whole file fails to compile
 -- with "too many local variables". Everything the dispatcher needs is re-exported
 -- through the single `vim6` table below.
-local vim6 = {}
 
 do
 	local fs_ok, fs = pcall(require, "ttt.fs")
@@ -4898,7 +5321,13 @@ local function handle_normal(tok)
 	end
 
 	if tok == '"' then
-		state.await_register = true
+		-- After an operator, `"` is the double-quoted-string object in Vim
+		-- (`d"` == `da"`), not a register prefix (fuzzer finding).
+		if state.operator then
+			run_textobject(false, '"')
+		else
+			state.await_register = true
+		end
 		return true
 	end
 
@@ -5090,6 +5519,12 @@ dispatch = function(tok)
 	-- Sampled before the handler runs: the `a` of `qa` starts the recording and
 	-- must not become the macro's first key.
 	local was_recording = state.macro.recording
+	-- Backspace can delete text typed before this session; only the pre-key
+	-- cursor can tell whether the core pushed an edit.
+	local pre_bs = nil
+	if typing and state.macro.playing == 0 and (tok == "backspace" or tok == "backspace2") then
+		pre_bs = editor.cursor()
+	end
 
 	local handled = handler(tok)
 
@@ -5111,16 +5546,30 @@ dispatch = function(tok)
 		if tok == "backspace" or tok == "backspace2" then
 			if #ctx.keys > 0 then
 				table.remove(ctx.keys)
+				state.vimUndo.edited()
 			else
 				ctx.dirty = true
+				if pre_bs and (pre_bs.col > 1 or pre_bs.line > 1) then
+					state.vimUndo.edited()
+				end
 			end
 		else
 			local txt = token_text(tok)
 			if txt then
 				ctx.keys[#ctx.keys + 1] = txt
+				state.vimUndo.edited()
 			else
 				ctx.dirty = true
 			end
+		end
+	-- Blockwise sessions have no ctx (the native multi-cursor path types for
+	-- them); the group still needs its edited mark.
+	elseif state.block_insert and typing and not ESCAPE_TOKENS[tok] then
+		if token_text(tok) then
+			state.vimUndo.edited()
+		elseif (tok == "backspace" or tok == "backspace2") and pre_bs
+			and (pre_bs.col > 1 or pre_bs.line > 1) then
+			state.vimUndo.edited()
 		end
 	end
 
