@@ -79,12 +79,28 @@ local function shift_marks(after, delta, collapse_from, collapse_to, collapse_co
 	if delta == 0 and collapse_from == nil then
 		return
 	end
-	for _, m in pairs(state.marks) do
+	local function adjust(m)
 		if m.line > after then
 			m.line = m.line + delta
 		elseif collapse_from and m.line > collapse_from and m.line <= collapse_to then
 			m.line = collapse_from
 			m.col = collapse_col
+		end
+	end
+	for _, m in pairs(state.marks) do adjust(m) end
+	local file = raw_editor.file_path()
+	if state.jumps then
+		for _, m in ipairs(state.jumps.entries) do
+			if m.file == file then adjust(m) end
+		end
+	end
+	if state.changes then
+		local history = state.changes[file or ""]
+		if history then for _, m in ipairs(history.entries) do adjust(m) end end
+	end
+	if state.global_targets then
+		for _, m in ipairs(state.global_targets) do
+			if m.alive then adjust(m) end
 		end
 	end
 end
@@ -94,6 +110,11 @@ end
 
 local editor = setmetatable({
 	begin_undo_group = function(l, c)
+		if (state.undo_depth or 0) > 0 then
+			state.undo_depth = state.undo_depth + 1
+			return
+		end
+		state.undo_depth = 1
 		if l == nil then
 			local cur = raw_editor.cursor()
 			l, c = cur.line, cur.col
@@ -102,19 +123,24 @@ local editor = setmetatable({
 		return raw_editor.begin_undo_group()
 	end,
 	insert = function(l, c, text)
-		state.vimUndo.edited()
+		state.vimUndo.edited(l, c)
 		state.marks["."] = { line = l, col = c }
 		shift_marks(l, count_newlines(text))
 		return raw_editor.insert(l, c, text)
 	end,
 	replace = function(sl, sc, el, ec, text)
-		state.vimUndo.edited()
+		state.vimUndo.edited(sl, sc)
 		state.marks["."] = { line = sl, col = sc }
+		if state.global_targets and sl < el then
+			for _, target in ipairs(state.global_targets) do
+				if target.line >= sl and target.line < el and sc == 1 then target.alive = false end
+			end
+		end
 		shift_marks(el, count_newlines(text) - (el - sl), sl, el, sc)
 		return raw_editor.replace(sl, sc, el, ec, text)
 	end,
 	set_line = function(l, text)
-		state.vimUndo.edited()
+		state.vimUndo.edited(l, 1)
 		state.marks["."] = { line = l, col = 1 }
 		return raw_editor.set_line(l, text)
 	end,
@@ -123,6 +149,11 @@ local editor = setmetatable({
 -- Defined after the constructor: gopher-lua resolves self-references inside a
 -- table literal as nil, so end_undo_group must capture the table by value.
 editor.end_undo_group = function(insert)
+	if (state.undo_depth or 0) > 1 then
+		state.undo_depth = state.undo_depth - 1
+		return
+	end
+	state.undo_depth = 0
 	local cur = editor.cursor()
 	state.vimUndo.end_group(insert, cur.line, cur.col)
 	return raw_editor.end_undo_group()
@@ -347,9 +378,13 @@ do
 		pending = { line = l, col = c }
 	end
 
-	function state.vimUndo.edited()
+	function state.vimUndo.edited(l, c)
 		if pending then
 			pending.edited = true
+			if not pending.change_line then
+				local cur = editor.cursor()
+				pending.change_line, pending.change_col = l or cur.line, c or cur.col
+			end
 		end
 	end
 
@@ -367,6 +402,7 @@ do
 		end
 		groups[#groups + 1] = { line = p.line, col = p.col, after_line = al, after_col = ac, insert = insert }
 		ptr = #groups
+		if state.add_change_position then state.add_change_position(p.change_line, p.change_col) end
 	end
 
 	-- Core-owned undo steps (clipboard paste) get a synthetic entry.
@@ -697,11 +733,12 @@ local function mark_slot(name)
 end
 
 local function set_jump_mark()
-	if state.probing then
+	if state.probing or state.history_replaying or state.keepjumps then
 		return
 	end
 	local cur = editor.cursor()
 	state.marks["'"] = { line = cur.line, col = cur.col }
+	if state.add_jump then state.add_jump(cur.line, cur.col) end
 end
 
 local function mark_set(name, line, col)
@@ -731,7 +768,7 @@ local function goto_mark(name, linewise)
 	move_to(l, c)
 end
 
-local MARK_NAME = "^[%a'`%.]$"
+local MARK_NAME = "^[%a'`%.<>]$"
 
 -- ---------------------------------------------------------------------------
 -- Screen position and scrolling
@@ -963,7 +1000,7 @@ local G_MOTIONS = {
 -- Second key of a `z`-prefixed sequence, passed straight to reposition().
 local Z_COMMANDS = { z = true, t = true, b = true }
 
-local PREFIX_KEYS = { g = true, z = true, ["["] = true, ["]"] = true }
+local PREFIX_KEYS = { g = true, z = true, Z = true, ["["] = true, ["]"] = true }
 local FIND_KEYS = { f = true, F = true, t = true, T = true }
 
 -- ---------------------------------------------------------------------------
@@ -971,9 +1008,9 @@ local FIND_KEYS = { f = true, F = true, t = true, T = true }
 --
 -- UNDO CONTRACT: every Vim operation is exactly one undo step. Each edit is
 -- bracketed by begin_undo_group()/end_undo_group() so `3x` undoes as one `u`,
--- not three. Undo transactions do NOT nest -- BeginTransaction resets the
--- transaction start index (internal/core/undo/undo.go) -- so an operation must
--- call begin exactly once. Commands that edit *and then* enter insert mode open
+-- not three. Core undo transactions do not nest; the edit shim counts nested
+-- plugin groups and opens a core transaction only for the outermost group.
+-- Commands that edit *and then* enter insert mode open
 -- the group here and let leave_insert() close it, which is what makes
 -- `cwfoo<Esc>` a single undo the way Vim does it.
 -- ---------------------------------------------------------------------------
@@ -1074,6 +1111,9 @@ local function begin_insert(ctx)
 	set_mode("insert")
 	if ctx then
 		ctx.keys = {}
+		ctx.actions = {}
+		local cur = editor.cursor()
+		ctx.start_line, ctx.start_col = cur.line, cur.col
 		ctx.count = ctx.count or 1
 		state.insert_ctx = ctx
 	end
@@ -1093,18 +1133,29 @@ local function leave_insert()
 	if state.block_insert then
 		state.block_insert = false
 		editor.clear_cursors()
-		ctx = nil
+		if not (ctx and ctx.change and ctx.change.kind == "visual") then ctx = nil end
 	end
 
 	if ctx then
 		local text = insert_text_of(ctx)
-		if text and text ~= "" and ctx.count > 1 then
+		if not ctx.dirty and ctx.use_actions and ctx.count > 1 then
+			for _ = 2, ctx.count do
+				if ctx.tok == "o" or ctx.tok == "O" then
+					local c = editor.cursor()
+					local l, col = insert_and_advance(c.line, line_len(c.line) + 1, "\n")
+					editor.set_cursor(l, col)
+				end
+				state.replay_insert_actions(ctx.actions)
+			end
+		elseif text and text ~= "" and ctx.count > 1 then
 			repeat_insert(ctx, text)
 		end
 		if ctx.change then
 			ctx.change.text = text
+			ctx.change.actions = not ctx.dirty and ctx.use_actions and ctx.actions or nil
 			record_change(text and ctx.change or nil)
 		end
+		if text then state.last_insert_text = text end
 	end
 
 	local cur = editor.cursor()
@@ -1273,6 +1324,14 @@ end
 -- Resolve a register for reading. Uppercase reads the lowercase slot.
 local function get_register(name)
 	name = name or '"'
+	if name == "_" then return { text = "", kind = "char" } end
+	local text
+	if name == "%" then text = editor.file_path()
+	elseif name == ":" then text = state.last_ex
+	elseif name == "/" then text = state.last_search_pattern
+	elseif name == "." then text = state.last_insert_text
+	elseif name == "#" then text = state.alternate_file end
+	if text then return { text = text, kind = "char" } end
 	local upper = name:match("^(%u)$")
 	if upper then
 		name = upper:lower()
@@ -1373,7 +1432,7 @@ end
 -- cursor+i-1 at the paste column, padding short lines with spaces and appending
 -- new lines when the block runs past the end of the buffer. `count` repeats each
 -- row horizontally, as in Vim.
-local function paste_block(reg, count, after)
+local function paste_block(reg, count, after, advance)
 	local cur = editor.cursor()
 	local rows = split_lines(reg.text)
 	local col = cur.col
@@ -1396,7 +1455,9 @@ local function paste_block(reg, count, after)
 		end
 	end
 	editor.end_undo_group()
-	move_to(cur.line, col)
+	if advance then
+		move_to(cur.line + #rows - 1, col + #runes_of(rows[#rows]) * count)
+	else move_to(cur.line, col) end
 end
 
 -- `"+p` / `"*p`. The clipboard cannot be read from Lua, so this positions the
@@ -1419,7 +1480,7 @@ local function paste_clipboard(count, after)
 	clamp_cursor()
 end
 
-local function paste(count, after)
+local function paste(count, after, advance, adjust_indent)
 	local name = take_register()
 	if name and CLIPBOARD_REGISTERS[name] then
 		paste_clipboard(count, after)
@@ -1430,13 +1491,14 @@ local function paste(count, after)
 		return
 	end
 	if reg.kind == "block" then
-		paste_block(reg, count, after)
+		paste_block(reg, count, after, advance)
 		return
 	end
 	local cur = editor.cursor()
 	editor.begin_undo_group()
 	if reg.kind == "line" then
 		local body = (reg.text:gsub("\n$", ""))
+		if adjust_indent then body = state.adjust_paste_indent(body, editor.get_line(cur.line) or "") end
 		local chunk = body
 		for _ = 2, count do
 			chunk = chunk .. "\n" .. body
@@ -1448,6 +1510,11 @@ local function paste(count, after)
 			editor.insert(cur.line, 1, chunk .. "\n")
 			move_to(cur.line, first_non_blank(cur.line))
 		end
+		if advance then
+			local l = cur.line + (after and 1 or 0) + count_newlines(chunk) + 1
+			l = math.min(l, line_count())
+			move_to(l, 1)
+		end
 	else
 		local chunk = reg.text:rep(count)
 		local col = cur.col
@@ -1455,7 +1522,11 @@ local function paste(count, after)
 			col = math.min(cur.col + 1, line_len(cur.line) + 1)
 		end
 		editor.insert(cur.line, col, chunk)
-		if chunk:find("\n", 1, true) then
+		if advance then
+			local lines = count_newlines(chunk)
+			local c = lines > 0 and (#runes_of(chunk:match("[^\n]*$") or "") + 1) or (col + #runes_of(chunk))
+			move_to(cur.line + lines, c)
+		elseif chunk:find("\n", 1, true) then
 			editor.set_cursor(cur.line, col)
 		else
 			editor.set_cursor(cur.line, col + #runes_of(chunk) - 1)
@@ -1802,6 +1873,105 @@ local EDITS = {
 		bump(n, -1)
 	end,
 }
+
+EDITS["gI"] = function(n)
+	move_to(editor.cursor().line, 1)
+	editor.begin_undo_group()
+	begin_insert(entry_ctx("gI", n, n))
+end
+G_MOTIONS["I"] = EDITS["gI"]
+
+do
+	local function indent_width(text)
+		local width, bytes = 0, 0
+		for ch in text:gmatch(".") do
+			if ch ~= " " and ch ~= "\t" then break end
+			bytes = bytes + 1
+			width = ch == "\t" and (math.floor(width / SHIFTWIDTH) + 1) * SHIFTWIDTH or width + 1
+		end
+		return width, bytes
+	end
+	state.adjust_paste_indent = function(body, line)
+		local target = indent_width(line)
+		local initial = indent_width(body)
+		local rows = split_lines(body)
+		for i, row in ipairs(rows) do
+			local width, bytes = indent_width(row)
+			if bytes < #row then rows[i] = string.rep(" ", math.max(0, width + target - initial)) .. row:sub(bytes + 1) end
+		end
+		return table.concat(rows, "\n")
+	end
+	for _, tok in ipairs({ "gp", "gP", "]p", "[P", "]P", "[p" }) do
+		local after = tok == "gp" or tok == "]p"
+		local advance = tok:sub(1, 1) == "g"
+		EDITS[tok] = function(n)
+			record_change({ kind = "edit", tok = tok, count = n, register = state.register })
+			paste(n, after, advance, not advance)
+		end
+	end
+	G_MOTIONS["p"] = EDITS["gp"]
+	G_MOTIONS["P"] = EDITS["gP"]
+end
+
+do
+	state.jumps = { entries = {}, index = 1 }
+	state.changes = {}
+
+	local function add_jump(l, c)
+		local h, file = state.jumps, editor.file_path()
+		for i = #h.entries, 1, -1 do
+			local p = h.entries[i]
+			if p.file == file and p.line == l then table.remove(h.entries, i) end
+		end
+		h.entries[#h.entries + 1] = { file = file, line = l, col = c }
+		if #h.entries > 100 then table.remove(h.entries, 1) end
+		h.index = #h.entries + 1
+	end
+	state.add_jump = add_jump
+
+	local function traverse_jump(dir, count)
+		local h = state.jumps
+		if #h.entries == 0 then return end
+		if dir < 0 and h.index > #h.entries then
+			local cur = editor.cursor()
+			add_jump(cur.line, cur.col)
+			h.index = #h.entries
+		end
+		local index = clamp(h.index + dir * count, 1, #h.entries)
+		if index == h.index then return end
+		h.index = index
+		local p = h.entries[index]
+		state.history_replaying = true
+		if p.file and p.file ~= editor.file_path() then ttt.open_file(p.file) end
+		move_to(p.line, p.col)
+		state.history_replaying = false
+	end
+	EDITS["ctrl-o"] = function(n) traverse_jump(-1, n) end
+	EDITS["ctrl-i"] = function(n) traverse_jump(1, n) end
+	EDITS["tab"] = EDITS["ctrl-i"]
+
+	state.add_change_position = function(l, c)
+		local file = editor.file_path() or ""
+		local h = state.changes[file]
+		if not h then h = { entries = {}, index = 1 }; state.changes[file] = h end
+		local previous = h.entries[#h.entries]
+		local p = { line = l, col = c }
+		if previous and previous.line == l and math.abs(previous.col - c) < 79 then h.entries[#h.entries] = p
+		else h.entries[#h.entries + 1] = p end
+		if #h.entries > 100 then table.remove(h.entries, 1) end
+		h.index = #h.entries + 1
+	end
+
+	local function traverse_change(dir, count)
+		local h = state.changes[editor.file_path() or ""]
+		if not h or #h.entries == 0 then ttt.notify("E664: Changelist is empty", "error"); return end
+		h.index = clamp(h.index + dir * count, 1, #h.entries)
+		local p = h.entries[h.index]
+		move_to(p.line, p.col)
+	end
+	G_MOTIONS[";"] = function(n) traverse_change(-1, n) end
+	G_MOTIONS[","] = function(n) traverse_change(1, n) end
+end
 
 -- ---------------------------------------------------------------------------
 -- Operators
@@ -2368,6 +2538,28 @@ local function find_unmatched(open, close, l, c, backward)
 		end
 	end
 	return nil
+end
+
+do
+	for _, key in ipairs({ "[(", "])", "[{", "]}" }) do
+		local backward = key:sub(1, 1) == "["
+		local open
+		if key == "[(" or key == "])" then open = "(" else open = "{" end
+		local close = open == "(" and ")" or "}"
+		MOTIONS[key] = function(n)
+			local cur = editor.cursor()
+			local l, c = cur.line, cur.col
+			for _ = 1, n do
+				local w = walker(l, c)
+				local moved
+				if backward then moved = w:back() else moved = w:fwd() end
+				if not moved then return false end
+				l, c = find_unmatched(open, close, w.l, w.c, backward)
+				if not l then return false end
+			end
+			move_to(l, c)
+		end
+	end
 end
 
 local function textobj_block(inner, open, close, count)
@@ -3136,6 +3328,9 @@ local function visual_range()
 	if state.mode == "visual_line" then
 		return sl, 1, el, 1, true
 	end
+	if v.cl == el and v.cc > line_len(el) and el < line_count() then
+		return sl, sc, el + 1, 1, false
+	end
 	return sl, sc, el, math.min(ec + 1, line_len(el) + 1), false
 end
 
@@ -3145,6 +3340,9 @@ local function save_last_visual()
 		return
 	end
 	state.last_visual = { mode = state.mode, al = v.al, ac = v.ac, cl = v.cl, cc = v.cc, dollar = v.dollar }
+	local sl, sc, el, ec = visual_range()
+	state.marks["<"] = { line = sl, col = sc }
+	state.marks[">"] = { line = el, col = math.max(1, ec - 1) }
 end
 
 -- Tear down the visual chrome and return to normal mode *without* touching the
@@ -3232,6 +3430,10 @@ local function visual_motion(fn, n, had)
 	visual_sync()
 	fn(n, had)
 	visual_capture()
+	if state.mode == "visual" then
+		if state.visual.dollar and state.goal == math.huge then state.visual.cc = line_len(state.visual.cl) + 1
+		else state.visual.dollar = false end
+	end
 	visual_render()
 end
 
@@ -3384,10 +3586,15 @@ local function visual_paste()
 	end
 	editor.replace(sl, a, el, b, repl)
 	editor.end_undo_group()
-	move_to(sl, linewise and first_non_blank(sl) or a)
+	if linewise then move_to(sl, first_non_blank(sl))
+	elseif reg.kind == "char" then
+		local lines = count_newlines(repl)
+		local c = lines > 0 and #runes_of(repl:match("[^\n]*$") or "") or (a + #runes_of(repl) - 1)
+		move_to(sl + lines, math.max(1, c))
+	else move_to(sl, a) end
 end
 
-local function visual_join()
+local function visual_join(with_space)
 	local top, bot = state.visual.al, state.visual.cl
 	if top > bot then
 		local t = top
@@ -3396,7 +3603,7 @@ local function visual_join()
 	end
 	end_visual()
 	move_to(top, 1)
-	join(math.max(2, bot - top + 1), true)
+	join(math.max(2, bot - top + 1), with_space ~= false)
 end
 
 local function visual_indent(op, count)
@@ -3485,7 +3692,7 @@ end
 
 -- `$` in blockwise means "ragged right edge"; everywhere else it is the motion.
 local function visual_dollar(n)
-	if state.mode == "visual_block" then
+	if state.mode == "visual_block" or state.mode == "visual" then
 		state.visual.dollar = true
 	end
 	visual_motion(MOTIONS["$"], n, false)
@@ -3569,7 +3776,12 @@ local function handle_visual(tok)
 		end
 		if tok == "J" then
 			state.count = nil
-			visual_join()
+			visual_join(false)
+			return true
+		end
+		if tok == "n" or tok == "N" then
+			local n = take_count()
+			vim6.select_match(n, tok == "n" and 1 or -1)
 			return true
 		end
 		local fn = G_MOTIONS[tok]
@@ -3588,6 +3800,31 @@ local function handle_visual(tok)
 		if Z_COMMANDS[tok] then
 			reposition(tok)
 		end
+		return true
+	end
+
+	if state.pending == "[" or state.pending == "]" then
+		local key = state.pending .. tok
+		state.pending = ""
+		local n = take_count()
+		if MOTIONS[key] then visual_motion(MOTIONS[key], n, false) end
+		return true
+	end
+
+	if tok == ":" then
+		visual_sync()
+		end_visual()
+		vim6.open_ex("'<,'>")
+		return true
+	end
+	if tok == "/" or tok == "?" then
+		vim6.open_search(tok == "/" and 1 or -1)
+		return true
+	end
+	if tok == "n" or tok == "N" then
+		local n = take_count()
+		local dir = tok == "n" and vim6.search.dir or -vim6.search.dir
+		visual_motion(function(count) vim6.search_step(dir, count) end, n, false)
 		return true
 	end
 
@@ -3625,7 +3862,7 @@ local function handle_visual(tok)
 
 	-- Vim has no z-commands in visual mode: z must be ignored, not armed as a
 	-- pending prefix that swallows the next key (fuzzer finding C6).
-	if tok == "g" then
+	if tok == "g" or tok == "[" or tok == "]" then
 		state.pending = tok
 		return true
 	end
@@ -3785,13 +4022,24 @@ end
 
 -- Finish an insert session that a replay opened: the recorded text has to be
 -- typed by hand, because there is no editor to type it.
-local function replay_insert(tok, text, count)
+local function replay_insert(tok, text, count, actions)
 	local ctx = state.insert_ctx
 	if ctx then
 		-- The repetition is done here, so leave_insert() must not do it again.
 		ctx.count = 1
 	end
-	if text and text ~= "" then
+	if actions then
+		for i = 1, math.max(1, count or 1) do
+			if (tok == "o" or tok == "O") and i > 1 then
+				local cur = editor.cursor()
+				local l, c = insert_and_advance(cur.line, line_len(cur.line) + 1, "\n")
+				editor.set_cursor(l, c)
+			end
+			state.replay_insert_actions(actions)
+		end
+	elseif text and text ~= "" and state.block_insert then
+		state.insert_literal(text)
+	elseif text and text ~= "" then
 		local cur = editor.cursor()
 		local l, c = cur.line, cur.col
 		local open_line = (tok == "o" or tok == "O")
@@ -3809,7 +4057,7 @@ end
 
 -- The entry commands whose count multiplies the typed text rather than the
 -- amount of buffer they consume (`3i` types three copies, `3s` does not).
-local REPEAT_TEXT = { i = true, I = true, a = true, A = true, o = true, O = true }
+local REPEAT_TEXT = { i = true, I = true, gI = true, a = true, A = true, o = true, O = true }
 
 -- ---------------------------------------------------------------------------
 -- Phase 6: search, ex command line, substitution, editor integration
@@ -3834,6 +4082,50 @@ do
 	local fs_ok, fs = pcall(require, "ttt.fs")
 	if not fs_ok then
 		fs = nil
+	end
+
+	-- Command-line input bypasses dispatch. Finish an insert Ctrl-O command
+	-- after its submit/cancel callback, including failed searches and Ex errors.
+	vim6.show_command_line = function(opts)
+		for _, name in ipairs({ "on_submit", "on_cancel" }) do
+			local callback = opts[name]
+			opts[name] = function(text)
+				state.command_line = nil
+				if state.macro.recording and state.macro.playing == 0 then
+					for _, ch in ipairs(runes_of(text or "")) do state.macro.keys[#state.macro.keys + 1] = ch end
+					state.macro.keys[#state.macro.keys + 1] = text and "enter" or "esc"
+				end
+				local ok, err = true, nil
+				if callback then ok, err = pcall(callback, text) end
+				if state.resume_insert then state.resume_insert() end
+				if not ok then error(err) end
+			end
+		end
+		state.command_line = { opts = opts, text = opts.text or "" }
+		ttt.command_line.show(opts)
+	end
+
+	vim6.feed_command_line = function(tok)
+		local line = state.command_line
+		if not line then return false end
+		if ESCAPE_TOKENS[tok] or tok == "ctrl-c" then
+			ttt.command_line.hide()
+			line.opts.on_cancel()
+		elseif tok == "enter" then
+			ttt.command_line.hide()
+			line.opts.on_submit(line.text)
+		else
+			if tok == "backspace" or tok == "backspace2" then
+				local chars = runes_of(line.text)
+				table.remove(chars)
+				line.text = table.concat(chars)
+			else
+				local text = token_text(tok)
+				if text then line.text = line.text .. text end
+			end
+			if line.opts.on_change then line.opts.on_change(line.text) end
+		end
+		return true
 	end
 
 	-- ---------------------------------------------------------------------------
@@ -4164,7 +4456,7 @@ do
 	-- Every match of `c` in one line, as { sb, eb, text } with inclusive byte
 	-- bounds and the expanded replacement. Empty matches are skipped: Vim would
 	-- accept them, but they are useless for `n` and dangerous for `:s`.
-	local function line_matches(text, c, rep)
+	local function line_matches(text, c, rep, allow_empty)
 		local out = {}
 		local anchored = c.lua:sub(1, 1) == "^"
 		local init = 1
@@ -4175,6 +4467,7 @@ do
 				break
 			end
 			if eb < sb then
+				if allow_empty then out[#out + 1] = { sb = sb, eb = eb, text = "" } end
 				init = sb + 1
 			else
 				local ok = true
@@ -4253,6 +4546,7 @@ do
 
 	local function set_search(pat, compiled, dir)
 		search.pat = pat
+		state.last_search_pattern = pat
 		search.compiled = compiled
 		search.dir = dir
 		if pat and editor.set_search then
@@ -4281,7 +4575,7 @@ do
 			return
 		end
 		local wrapped_any = false
-		for _ = 1, count do
+		for step = 1, count do
 			local cur = editor.cursor()
 			local l, c1, _, wrapped = search_from(search.compiled, cur.line, cur.col, dir)
 			if not l then
@@ -4291,7 +4585,7 @@ do
 			if wrapped then
 				wrapped_any = true
 			end
-			set_jump_mark()
+			if step == 1 then set_jump_mark() end
 			move_to(l, c1)
 		end
 		if wrapped_any then
@@ -4322,7 +4616,7 @@ do
 	end
 
 	-- `*` / `#`: search for the word under the cursor, whole-word.
-	local function search_word(dir)
+	local function search_word(dir, partial, count)
 		local word = word_under_cursor()
 		if not word then
 			ttt.notify("E348: No string under cursor", "error")
@@ -4335,9 +4629,9 @@ do
 		if not c then
 			return
 		end
-		c.word_start = true
-		c.word_end = true
-		set_search("\\<" .. word .. "\\>", c, dir)
+		c.word_start = not partial
+		c.word_end = not partial
+		set_search(partial and word or ("\\<" .. word .. "\\>"), c, dir)
 		local cur = editor.cursor()
 		-- Vim starts `*` from the start of the word, so the current one is skipped.
 		local r = line_runes(cur.line)
@@ -4352,6 +4646,7 @@ do
 		end
 		set_jump_mark()
 		move_to(l, c1)
+		if (count or 1) > 1 then search_step(dir, count - 1) end
 		if wrapped then
 			report_wrap(dir)
 		end
@@ -4370,6 +4665,10 @@ do
 	end
 
 	local function open_search(dir)
+		local visual = state.visual
+		local visual_origin = visual and { line = visual.cl, col = visual.cc, dollar = visual.dollar }
+		local origin_goal = state.goal
+		if visual then visual_sync() end
 		local origin = editor.cursor()
 		local had_operator = state.operator ~= nil
 		local prefix = "/"
@@ -4379,9 +4678,23 @@ do
 
 		local function restore()
 			editor.set_cursor(origin.line, origin.col)
+			state.goal = origin_goal
+			if visual then
+				visual.cl, visual.cc = visual_origin.line, visual_origin.col
+				visual.dollar = visual_origin.dollar
+				visual_render()
+			end
+		end
+		local function land(l, c)
+			move_to(l, c)
+			if visual then
+				visual.cl, visual.cc = l, c
+				visual.dollar = false
+				visual_render()
+			end
 		end
 
-		ttt.command_line.show({
+		vim6.show_command_line({
 			prefix = prefix,
 			-- Preview only: cursor and scroll, never the buffer.
 			on_change = function(text)
@@ -4396,7 +4709,7 @@ do
 				end
 				local l, c1 = search_from(c, origin.line, origin.col, dir)
 				if l then
-					editor.set_cursor(l, c1)
+					land(l, c1)
 				else
 					restore()
 				end
@@ -4427,8 +4740,9 @@ do
 				if had_operator and state.operator then
 					run_search_operator(origin, l, c1)
 				else
+					if visual then visual_sync() end
 					set_jump_mark()
-					move_to(l, c1)
+					land(l, c1)
 				end
 				if wrapped then
 					report_wrap(dir)
@@ -4436,10 +4750,65 @@ do
 			end,
 			on_cancel = function()
 				restore()
-				clamp_cursor()
+				if not visual then clamp_cursor() end
 				clear_operator()
 			end,
 		})
+	end
+
+	do
+		local function match_range(count, dir)
+			if not search.compiled then
+				ttt.notify("E35: No previous regular expression", "error")
+				return nil
+			end
+			if state.visual then visual_sync() end
+			local cur = editor.cursor()
+			local l, sc, ec = nil, nil, nil
+			local text = editor.get_line(cur.line) or ""
+			for _, m in ipairs(line_matches(text, search.compiled)) do
+				local a, b = col_of_byte(text, m.sb), col_of_byte(text, m.eb + 1)
+				if a <= cur.col and cur.col < b then
+					l, sc, ec = cur.line, a, b
+					if state.visual then
+						local sl, start, el, finish = visual_range()
+						if sl == l and el == l and start <= a and finish >= b then l = nil end
+					end
+					break
+				end
+			end
+			if not l then l, sc, ec = search_from(search.compiled, cur.line, cur.col, dir) end
+			for _ = 2, count do
+				if not l then break end
+				l, sc, ec = search_from(search.compiled, l, sc, dir)
+			end
+			if not l then not_found(search.pat); return nil end
+			return l, sc, ec
+		end
+
+		vim6.select_match = function(count, dir)
+			local l, sc, ec = match_range(count, dir)
+			if not l then return end
+			if not state.visual then
+				move_to(l, sc)
+				enter_visual("visual")
+			end
+			state.visual.cl, state.visual.cc = l, ec - 1
+			visual_render()
+		end
+
+		vim6.match_operator = function(dir)
+			local op = state.operator.op
+			local n = operator_count()
+			local payload = op_payload(op, n, { t = "match", dir = dir })
+			local l, sc, ec = match_range(n, dir)
+			clear_operator()
+			if l then apply_operator(op, l, sc, l, ec, false, payload) end
+		end
+		G_MOTIONS["n"] = function(n) vim6.select_match(n, 1) end
+		G_MOTIONS["N"] = function(n) vim6.select_match(n, -1) end
+		G_MOTIONS["*"] = function(n) search_word(1, true, n) end
+		G_MOTIONS["#"] = function(n) search_word(-1, true, n) end
 	end
 
 	-- ---------------------------------------------------------------------------
@@ -4510,6 +4879,10 @@ do
 				w.spans = keep
 			end
 			apply_work(work)
+			state.substitute_pending = nil
+			local resume = state.ex_resume
+			state.ex_resume = nil
+			if resume then resume() end
 			return
 		end
 
@@ -4526,7 +4899,7 @@ do
 		end
 
 		local answered = false
-		ttt.command_line.show({
+		vim6.show_command_line({
 			prefix = "replace with " .. item.span.text .. " (y/n/a/q)? ",
 			on_change = function(text)
 				if answered or text == "" then
@@ -4662,6 +5035,7 @@ do
 		end
 		-- Deferred by a tick: this runs inside the ex command line's own on_submit,
 		-- and show() is a no-op while another overlay is still on screen.
+		state.substitute_pending = true
 		ttt.set_timeout(0, function()
 			confirm_walk(work, flat, 1)
 		end)
@@ -4671,20 +5045,33 @@ do
 	-- Ex commands
 	-- ---------------------------------------------------------------------------
 
-	-- One address: {n}, `.`, `$`. Returns the line and the unconsumed rest, or nil.
-	local function ex_address(s)
-		local d = s:match("^%d+")
-		if d then
-			return tonumber(d), s:sub(#d + 1)
+	-- Parse a base address plus any relative offsets, without moving the cursor.
+	local function ex_address(s, base)
+		base = base or editor.cursor().line
+		local rest = s:gsub("^%s+", "")
+		local c = rest:sub(1, 1)
+		local n, d = nil, rest:match("^%d+")
+		if d then n, rest = tonumber(d), rest:sub(#d + 1)
+		elseif c == "$" then n, rest = line_count(), rest:sub(2)
+		elseif c == "." then n, rest = base, rest:sub(2)
+		elseif c == "'" then
+			local name = rest:sub(2, 2)
+			local mark = state.marks[mark_slot(name)]
+			if not mark then return nil, s, "E20: Mark not set: " .. name end
+			n, rest = mark.line, rest:sub(3)
+		elseif c == "+" or c == "-" then n = base
+		else return nil, s end
+		while true do
+			rest = rest:gsub("^%s+", "")
+			local sign = rest:sub(1, 1)
+			if sign ~= "+" and sign ~= "-" then break end
+			rest = rest:sub(2):gsub("^%s+", "")
+			local count = rest:match("^%d+")
+			local offset = count and tonumber(count) or 1
+			n = n + (sign == "+" and offset or -offset)
+			if count then rest = rest:sub(#count + 1) end
 		end
-		local c = s:sub(1, 1)
-		if c == "$" then
-			return line_count(), s:sub(2)
-		end
-		if c == "." then
-			return editor.cursor().line, s:sub(2)
-		end
-		return nil, s
+		return n, rest
 	end
 
 	-- A leading range: `%`, `{n}`, `{n},{m}`, `.,$`, ... Returns first, last, rest.
@@ -4693,15 +5080,18 @@ do
 		if s:sub(1, 1) == "%" then
 			return 1, line_count(), s:sub(2)
 		end
-		local a, rest = ex_address(s)
+		local a, rest, err = ex_address(s)
+		if err then return nil, nil, s, err end
 		if not a then
 			return nil, nil, s
 		end
-		if rest:sub(1, 1) == "," then
-			local b, rest2 = ex_address(rest:sub(2))
+		if rest:sub(1, 1) == "," or rest:sub(1, 1) == ";" then
+			local b, rest2, error2 = ex_address(rest:sub(2), rest:sub(1, 1) == ";" and a or nil)
+			if error2 then return nil, nil, s, error2 end
 			if not b then
 				b = editor.cursor().line
 			end
+			if a > b then return nil, nil, s, "E493: Backwards range given" end
 			return a, b, rest2
 		end
 		return a, a, rest
@@ -4800,13 +5190,95 @@ do
 		end
 	end
 
+	do
+		local function insert_lines(text, dest)
+			local body = text:gsub("\n$", "")
+			if dest == 0 then editor.insert(1, 1, body .. "\n")
+			else editor.insert(dest, line_len(dest) + 1, "\n" .. body) end
+			return dest + 1, dest + 1 + count_newlines(body)
+		end
+
+		vim6.ex_line_command = function(name, args, first, last, bang)
+			local cur = editor.cursor().line
+			local sl, el = first or cur, last or cur
+			local logical_end = line_count()
+			if logical_end > 1 and line_len(logical_end) == 0 then logical_end = logical_end - 1 end
+			if sl == line_count() then sl = logical_end end
+			if el == line_count() then el = logical_end end
+			if sl < 1 or el > line_count() then
+				if not (name == "put" or name == "pu") then
+					ttt.notify("E16: Invalid range", "error"); return
+				end
+			end
+			if name == "y" or name == "yank" or name == "put" or name == "pu" then
+				local reg, rest = nil, args:gsub('^"', "")
+				if rest ~= "" and not rest:sub(1, 1):match("%d") then
+					reg, rest = rest:sub(1, 1), rest:sub(2):gsub("^%s+", "")
+				end
+				if name == "y" or name == "yank" then
+					if rest ~= "" then
+						local n = tonumber(rest)
+						if not n or n < 1 then ttt.notify("E488: Trailing characters", "error"); return end
+						sl, el = el, math.min(logical_end, el + n - 1)
+					end
+					state.register = reg
+					yank_linewise(sl, el)
+					return
+				end
+				if rest ~= "" then ttt.notify("E488: Trailing characters", "error"); return end
+				local r = get_register(reg)
+				if not r or r.text == "" then ttt.notify("E353: Nothing in register " .. (reg or '"'), "error"); return end
+				local dest = bang and el - 1 or el
+				if dest < 0 or dest > line_count() then ttt.notify("E16: Invalid range", "error"); return end
+				editor.begin_undo_group()
+				local _, finish = insert_lines(r.text, dest)
+				move_to(finish, first_non_blank(finish))
+				editor.end_undo_group()
+				return
+			end
+
+			local dest, rest, err = ex_address(args)
+			if err then ttt.notify(err, "error"); return end
+			if not dest or dest < 0 or dest > line_count() then ttt.notify("E16: Invalid range", "error"); return end
+			if dest == line_count() then dest = logical_end end
+			if rest:gsub("%s", "") ~= "" then ttt.notify("E488: Trailing characters", "error"); return end
+			local moving = name == "m" or name == "mo" or name == "move"
+			if moving and dest >= sl and dest < el then ttt.notify("E134: Cannot move a range of lines into itself", "error"); return end
+			if moving and (dest == sl - 1 or dest == el) then move_to(el, first_non_blank(el)); return end
+			local text = linewise_text(sl, el)
+			local marks = {}
+			local targets = {}
+			if moving then
+				for key, mark in pairs(state.marks) do
+					if mark.line >= sl and mark.line <= el then marks[key] = { offset = mark.line - sl, col = mark.col } end
+				end
+				for _, target in ipairs(state.global_targets or {}) do
+					if target.alive and target.line >= sl and target.line <= el then
+						targets[#targets + 1] = { target = target, offset = target.line - sl }
+					end
+				end
+			end
+			editor.begin_undo_group()
+			if moving then
+				delete_lines(sl, el)
+				if dest > el then dest = dest - (el - sl + 1) end
+			end
+			local start, finish = insert_lines(text, dest)
+			for key, mark in pairs(marks) do state.marks[key] = { line = start + mark.offset, col = mark.col } end
+			for _, t in ipairs(targets) do t.target.line = start + t.offset; t.target.alive = true end
+			move_to(finish, first_non_blank(finish))
+			editor.end_undo_group()
+		end
+	end
+
 	local function run_ex(text)
-		local cmd = text:gsub("^%s+", ""):gsub("%s+$", "")
+		local cmd = text:gsub("^%s+", "")
 		if cmd == "" then
 			return
 		end
 
-		local first, last, rest = parse_range(cmd)
+		local first, last, rest, range_error = parse_range(cmd)
+		if range_error then ttt.notify(range_error, "error"); return end
 		rest = rest:gsub("^%s+", "")
 
 		-- A bare range is a jump: `:12`, `:$`, `:1,5` lands on the last address.
@@ -4838,6 +5310,9 @@ do
 			bang = true
 			name = name:sub(1, -2)
 		end
+		-- Spaces are keys in :normal, including when it is nested in :global.
+		if name ~= "norm" and name ~= "normal" and name ~= "g" and name ~= "global"
+			and name ~= "v" and name ~= "vglobal" then args = args:gsub("%s+$", "") end
 
 		if name == "w" or name == "write" then
 			ex_write(args)
@@ -4858,6 +5333,7 @@ do
 			if args == "" then
 				ttt.notify("vim: :e needs a file name", "error")
 			else
+				set_jump_mark()
 				ttt.open_file(resolve_path(args))
 			end
 		elseif name == "noh" or name == "nohl" or name == "nohlsearch" then
@@ -4869,15 +5345,161 @@ do
 			ex_registers()
 		elseif name == "marks" then
 			ex_marks()
+		elseif name == "m" or name == "mo" or name == "move" or name == "t" or name == "co" or name == "copy"
+			or name == "y" or name == "yank" or name == "pu" or name == "put" then
+			vim6.ex_line_command(name, args, first, last, bang)
+		elseif name == "d" or name == "delete" then
+			local cur = editor.cursor().line
+			local sl, el = first or cur, last or cur
+			if sl < 1 or el > line_count() then ttt.notify("E16: Invalid range", "error"); return end
+			if args ~= "" then state.register = args:sub(1, 1) end
+			editor.begin_undo_group()
+			yank_linewise(sl, el, true)
+			delete_lines(sl, el)
+			goto_line(math.min(sl, line_count()))
+			editor.end_undo_group()
+		elseif name == "p" or name == "print" then
+			local entries = state.global_print or {}
+			for l = first or editor.cursor().line, last or editor.cursor().line do
+				entries[#entries + 1] = { key = tostring(l), value = editor.get_line(l) or "" }
+			end
+			if not state.global_print then ttt.show_info("Lines", entries) end
+		elseif name == "norm" or name == "normal" then
+			vim6.normal_command(args, first, last)
+		elseif name == "g" or name == "global" or name == "v" or name == "vglobal" then
+			vim6.global_command(args, first, last, (name == "v" or name == "vglobal") ~= bang)
 		else
 			ttt.notify("E492: Not an editor command: " .. name, "error")
 		end
 	end
 
-	local function open_ex()
-		ttt.command_line.show({
+	do
+		local function normal_token(ch)
+			if ch == "\27" then return "esc" end
+			if ch == "\n" or ch == "\r" then return "enter" end
+			if ch == "\t" then return "tab" end
+			if ch == "\8" or ch == "\127" then return "backspace" end
+			local b = ch:byte(1)
+			if b >= 1 and b <= 26 then return "ctrl-" .. string.char(b + 96) end
+			return ch
+		end
+
+		vim6.normal_command = function(args, first, last)
+			if args == "" then ttt.notify("E471: Argument required", "error"); return end
+			if (state.ex_depth or 0) >= 10 then ttt.notify("vim: Ex recursion limit reached", "error"); return end
+			if (state.ex_depth or 0) == 0 then state.ex_budget = 20000 end
+			state.ex_depth = (state.ex_depth or 0) + 1
+			state.executing_normal = (state.executing_normal or 0) + 1
+			editor.begin_undo_group()
+			local ok, err = pcall(function()
+				for l = first or editor.cursor().line, last or editor.cursor().line do
+					if l > line_count() then break end
+					if first then move_to(l, 1) end
+					for _, ch in ipairs(runes_of(args)) do
+						state.ex_budget = state.ex_budget - 1
+						if state.ex_budget < 0 then error("vim: Ex key budget exhausted") end
+						state.dispatch(normal_token(ch))
+					end
+					if state.mode == "insert" or state.mode == "replace" then leave_insert() end
+					if has_pending() then set_mode("normal") end
+				end
+			end)
+			if state.mode == "insert" or state.mode == "replace" then leave_insert() end
+			if has_pending() then set_mode("normal") end
+			editor.end_undo_group()
+			state.executing_normal = state.executing_normal - 1
+			state.ex_depth = state.ex_depth - 1
+			if not ok then ttt.notify(tostring(err), "error") end
+		end
+
+		vim6.repeat_ex = function(count)
+			if not state.last_ex then ttt.notify("E30: No previous command line", "error"); return end
+			if (state.ex_depth or 0) >= 10 then ttt.notify("vim: Ex recursion limit reached", "error"); return end
+			if (state.ex_depth or 0) == 0 then state.ex_budget = 20000 end
+			state.ex_depth = (state.ex_depth or 0) + 1
+			for _ = 1, count do run_ex(state.last_ex) end
+			state.ex_depth = state.ex_depth - 1
+		end
+
+		vim6.global_command = function(args, first, last, inverse)
+			if state.global_targets then ttt.notify("E147: Cannot do :global recursive", "error"); return end
+			local delim = args:sub(1, 1)
+			if delim == "" or delim:match("[%w%s]") then ttt.notify("E146: Regular expressions can't be delimited by letters", "error"); return end
+			local pattern, i = {}, 2
+			while i <= #args do
+				local ch = args:sub(i, i)
+				if ch == delim then break end
+				if ch == "\\" and args:sub(i + 1, i + 1) == delim then pattern[#pattern + 1] = delim; i = i + 2
+				else
+					pattern[#pattern + 1] = ch
+					if ch == "\\" and i < #args then i = i + 1; pattern[#pattern + 1] = args:sub(i, i) end
+					i = i + 1
+				end
+			end
+			local pat = table.concat(pattern)
+			if pat == "" then pat = search.pat end
+			if not pat then ttt.notify("E35: No previous regular expression", "error"); return end
+			local compiled, err = compile_vim_pattern(pat)
+			if not compiled then ttt.notify("vim: " .. err, "error"); return end
+			local command = args:sub(i + 1):gsub("^%s+", "")
+			if command == "" then command = "p" end
+			local targets = {}
+			local finish = last or line_count()
+			-- Match the logical file: ttt's final separator line isn't a Vim line.
+			if finish == line_count() and finish > 1 and line_len(finish) == 0 then finish = finish - 1 end
+			for l = first or 1, finish do
+				if (#line_matches(editor.get_line(l) or "", compiled, nil, true) > 0) ~= inverse then
+					targets[#targets + 1] = { line = l, col = 1, alive = true }
+				end
+			end
+			if #targets == 0 then not_found(pat); return end
+			set_search(pat, compiled, 1)
+			local old_keepjumps = state.keepjumps
+			state.keepjumps = true
+			state.global_targets = targets
+			state.global_print = {}
+			editor.begin_undo_group()
+			local index = 0
+			local function finish()
+				editor.end_undo_group()
+				local output = state.global_print
+				state.global_targets, state.global_print = nil, nil
+				state.ex_resume = nil
+				state.keepjumps = old_keepjumps
+				if #output > 0 then ttt.show_info("Lines", output) end
+			end
+			local advance
+			advance = function()
+				local ok, failure = pcall(function()
+					while index < #targets do
+						index = index + 1
+						local target = targets[index]
+						if target.alive then
+							local line = target.line
+							target.alive = false
+							goto_line(line)
+							state.ex_resume = advance
+							run_ex(command)
+							if state.substitute_pending then return end
+							state.ex_resume = nil
+						end
+					end
+				end)
+				if not ok or not state.substitute_pending then finish() end
+				if not ok then ttt.notify(tostring(failure), "error") end
+			end
+			advance()
+		end
+	end
+
+	local function open_ex(prefill)
+		vim6.show_command_line({
 			prefix = ":",
-			on_submit = run_ex,
+			text = prefill or "",
+			on_submit = function(text)
+				run_ex(text)
+				state.last_ex = text
+			end,
 		})
 	end
 
@@ -4934,6 +5556,7 @@ do
 	vim6.open_search = open_search
 	vim6.run_search_operator = run_search_operator
 	vim6.open_ex = open_ex
+	vim6.run_ex = run_ex
 	vim6.exec_or_warn = exec_or_warn
 	vim6.Z_FOLDS = Z_FOLDS
 	vim6.CTRL_W_COMMANDS = CTRL_W_COMMANDS
@@ -4968,11 +5591,13 @@ local function run_operator_payload(p, count)
 		else
 			clear_operator()
 		end
+	elseif t.t == "match" then
+		vim6.match_operator(t.dir or 1)
 	else
 		clear_operator()
 	end
 	if p.op == "c" and state.mode == "insert" then
-		replay_insert("c", p.text, 1)
+		replay_insert("c", p.text, 1, p.actions)
 	end
 	state.register = nil
 end
@@ -5001,10 +5626,12 @@ local function run_change(p, count)
 			local fn = EDITS[p.tok]
 			if fn then
 				fn(n, true)
-				replay_insert(p.tok, p.text, REPEAT_TEXT[p.tok] and n or 1)
+				replay_insert(p.tok, p.text, REPEAT_TEXT[p.tok] and n or 1, p.actions)
 			end
 		elseif p.kind == "operator" then
 			run_operator_payload(p, count)
+		elseif p.kind == "visual" then
+			state.run_visual_change(p)
 		end
 	end)
 	state.replaying = false
@@ -5085,6 +5712,9 @@ end
 -- ---------------------------------------------------------------------------
 
 local function handle_insert(tok)
+	if state.insert_control and state.insert_control(tok) then
+		return true
+	end
 	if ESCAPE_TOKENS[tok] then
 		leave_insert()
 		return true
@@ -5096,6 +5726,10 @@ end
 -- overwrote, so backspace restores the original character the way Vim does --
 -- and, past the start of the session, just walks left.
 local function handle_replace(tok)
+	if tok == "ctrl-c" then
+		leave_insert()
+		return true
+	end
 	if ESCAPE_TOKENS[tok] then
 		leave_insert()
 		return true
@@ -5191,9 +5825,13 @@ local function handle_normal(tok)
 				start_recording(tok)
 			end
 		elseif tok == "@" then
-			if state.macro.last then
+			if state.macro.last == ":" then vim6.repeat_ex(n)
+			elseif state.macro.last then
 				play_macro(state.macro.last, n)
 			end
+		elseif tok == ":" then
+			state.macro.last = ":"
+			vim6.repeat_ex(n)
 		elseif tok:match("^%a$") then
 			play_macro(tok, n)
 		end
@@ -5252,7 +5890,9 @@ local function handle_normal(tok)
 	if state.pending == "g" then
 		state.pending = ""
 		if state.operator then
-			if OP_DOUBLE[state.operator.op][tok] then
+			if tok == "n" or tok == "N" then
+				vim6.match_operator(tok == "n" and 1 or -1)
+			elseif OP_DOUBLE[state.operator.op][tok] then
 				run_linewise_operator()
 			else
 				run_motion_operator(tok, true)
@@ -5275,11 +5915,23 @@ local function handle_normal(tok)
 	if state.pending == "z" then
 		state.pending = ""
 		state.count = nil
-		if Z_COMMANDS[tok] then
+		if tok == "." or tok == "-" or tok == "enter" then
+			local l = editor.cursor().line
+			move_to(l, first_non_blank(l))
+			reposition(tok == "." and "z" or tok == "-" and "b" or "t")
+		elseif Z_COMMANDS[tok] then
 			reposition(tok)
 		elseif vim6.Z_FOLDS[tok] then
 			vim6.exec_or_warn(vim6.Z_FOLDS[tok])
 		end
+		return true
+	end
+
+	if state.pending == "Z" then
+		state.pending = ""
+		state.count = nil
+		if tok == "Z" then vim6.run_ex("x")
+		elseif tok == "Q" then vim6.run_ex("q!") end
 		return true
 	end
 
@@ -5299,18 +5951,28 @@ local function handle_normal(tok)
 	-- large and near Lua 5.1's per-function local cap.
 	if state.pending == "]" then
 		state.pending = ""
-		state.count = nil
-		if vim6.BRACKET_NEXT[tok] then
+		if EDITS["]" .. tok] and not state.operator then
+			EDITS["]" .. tok](take_count())
+		elseif MOTIONS["]" .. tok] then
+			if state.operator then run_motion_operator("]" .. tok, false)
+			else MOTIONS["]" .. tok](take_count()) end
+		elseif vim6.BRACKET_NEXT[tok] then
 			ttt.exec_command(vim6.BRACKET_NEXT[tok])
 		end
+		state.count = nil
 		return true
 	end
 	if state.pending == "[" then
 		state.pending = ""
-		state.count = nil
-		if vim6.BRACKET_PREV[tok] then
+		if EDITS["[" .. tok] and not state.operator then
+			EDITS["[" .. tok](take_count())
+		elseif MOTIONS["[" .. tok] then
+			if state.operator then run_motion_operator("[" .. tok, false)
+			else MOTIONS["[" .. tok](take_count()) end
+		elseif vim6.BRACKET_PREV[tok] then
 			ttt.exec_command(vim6.BRACKET_PREV[tok])
 		end
+		state.count = nil
 		return true
 	end
 
@@ -5410,8 +6072,8 @@ local function handle_normal(tok)
 			state.textobj = tok
 			return true
 		end
-		if tok == "g" then
-			state.pending = "g"
+		if tok == "g" or tok == "[" or tok == "]" then
+			state.pending = tok
 			return true
 		end
 		if FIND_KEYS[tok] then
@@ -5489,6 +6151,289 @@ G_MOTIONS["v"] = function()
 	reselect_visual()
 end
 
+-- Insert controls live in a separate scope to stay below Lua 5.1's local cap.
+do
+	local function log_action(action)
+		local ctx = state.insert_ctx
+		if ctx then
+			ctx.logged = true
+			if not state.insert_action_replay then
+				ctx.use_actions = true
+				ctx.actions[#ctx.actions + 1] = action
+			end
+		end
+	end
+
+	local function insert_literal(text)
+		local cur = editor.cursor()
+		local l, c = insert_and_advance(cur.line, cur.col, text)
+		editor.set_cursor(l, c)
+		local ctx = state.insert_ctx
+		if ctx and not state.insert_action_replay and not state.skip_literal_log then
+			for _, ch in ipairs(runes_of(text)) do
+				ctx.keys[#ctx.keys + 1] = ch
+			end
+		end
+	end
+
+	local function erase(tok)
+		local cur = editor.cursor()
+		local r = line_runes(cur.line)
+		local col = cur.col
+		if col == 1 then
+			if cur.line > 1 then
+				local c = line_len(cur.line - 1) + 1
+				editor.replace(cur.line - 1, c, cur.line, 1, "")
+				editor.set_cursor(cur.line - 1, c)
+				return 1
+			end
+			return 0
+		end
+		local first = col - 1
+		if tok == "ctrl-w" then
+			while first > 0 and is_blank(r[first]) do first = first - 1 end
+			if first > 0 then
+				local class = class_of(r[first], false)
+				while first > 0 and class_of(r[first], false) == class do first = first - 1 end
+			end
+			first = first + 1
+			local ctx = state.insert_ctx
+			if ctx and ctx.start_line == cur.line and ctx.start_col < col then
+				first = math.max(first, ctx.start_col)
+			end
+		elseif tok == "ctrl-u" then
+			local ctx = state.insert_ctx
+			first = ctx and ctx.start_line == cur.line and ctx.start_col < col and ctx.start_col or 1
+		else
+			-- Match expandtab/softtabstop=4 backspace in leading spaces.
+			local leading = true
+			for i = 1, col - 1 do
+				if r[i] ~= " " and r[i] ~= "\t" then leading = false; break end
+			end
+			if leading and r[first] == " " then
+				first = math.floor((col - 2) / SHIFTWIDTH) * SHIFTWIDTH + 1
+			end
+		end
+		editor.replace(cur.line, first, cur.line, col, "")
+		editor.set_cursor(cur.line, first)
+		return col - first
+	end
+
+	local function shift_indent(dir)
+		local cur = editor.cursor()
+		local r = line_runes(cur.line)
+		local width, chars = 0, 0
+		while r[chars + 1] == " " or r[chars + 1] == "\t" do
+			chars = chars + 1
+			width = r[chars] == "\t" and (math.floor(width / SHIFTWIDTH) + 1) * SHIFTWIDTH or width + 1
+		end
+		local target = dir > 0 and (math.floor(width / SHIFTWIDTH) + 1) * SHIFTWIDTH
+			or math.max(0, math.floor((width - 1) / SHIFTWIDTH) * SHIFTWIDTH)
+		if target ~= width then
+			editor.replace(cur.line, 1, cur.line, chars + 1, string.rep(" ", target))
+			editor.set_cursor(cur.line, math.max(1, cur.col + target - chars))
+			local ctx = state.insert_ctx
+			if ctx and ctx.start_line == cur.line then ctx.start_col = math.max(1, ctx.start_col + target - chars) end
+		end
+	end
+
+	local function each_insert_cursor(fn)
+		if not state.block_insert then fn(); return end
+		local positions = editor.get_cursors()
+		local primary = editor.cursor()
+		for _, p in ipairs(positions) do
+			p.primary = p.line == primary.line and p.col == primary.col
+		end
+		table.sort(positions, function(a, b)
+			return a.line > b.line or (a.line == b.line and a.col > b.col)
+		end)
+		editor.clear_cursors()
+		for _, p in ipairs(positions) do
+			editor.set_cursor(p.line, p.col)
+			local old_line, old_count = p.line, line_count()
+			fn()
+			local cur = editor.cursor()
+			p.line, p.col = cur.line, cur.col
+			local delta = line_count() - old_count
+			if delta ~= 0 then
+				for _, other in ipairs(positions) do
+					if other ~= p and other.line > old_line then other.line = other.line + delta end
+				end
+			end
+		end
+		for _, p in ipairs(positions) do
+			if p.primary then editor.set_cursor(p.line, p.col); break end
+		end
+		for _, p in ipairs(positions) do
+			if not p.primary then editor.add_cursor(p.line, p.col) end
+		end
+	end
+	state.insert_literal = function(text)
+		local previous = state.skip_literal_log
+		state.skip_literal_log = true
+		each_insert_cursor(function() insert_literal(text) end)
+		state.skip_literal_log = previous
+	end
+
+	state.insert_control = function(tok)
+		local ctx = state.insert_ctx
+		if state.insert_register then
+			state.insert_register = nil
+			if ctx then ctx.logged = true end
+			if ESCAPE_TOKENS[tok] then return true end
+			local reg = get_register(tok)
+			if CLIPBOARD_REGISTERS[tok] then
+				-- Core owns clipboard text and its transaction. Close our group
+				-- first, account for core's step, and resume the insert group.
+				editor.end_undo_group(true)
+				local cur = editor.cursor()
+				ttt.exec_command("editor.paste")
+				local after = editor.cursor()
+				state.vimUndo.push(cur.line, cur.col, after.line, after.col)
+				editor.begin_undo_group()
+				if ctx then ctx.dirty = true end
+			elseif reg and reg.text ~= "" then
+				log_action({ text = reg.text })
+				state.insert_literal(reg.text)
+				if ctx then for _, ch in ipairs(runes_of(reg.text)) do ctx.keys[#ctx.keys + 1] = ch end end
+			elseif not reg then
+				ttt.notify("E353: Nothing in register " .. tok, "error")
+			end
+			return true
+		end
+		if tok == "ctrl-r" then
+			state.insert_register = true
+			if ctx then ctx.logged = true end
+			return true
+		end
+		if tok == "ctrl-c" then
+			if ctx then
+				ctx.count = 1
+				if ctx.change and REPEAT_TEXT[ctx.tok] then ctx.change.count = 1 end
+			end
+			leave_insert()
+			return true
+		end
+		if tok == "ctrl-o" then
+			local cur = editor.cursor()
+			if ctx then
+				ctx.count = 1
+				if ctx.change and REPEAT_TEXT[ctx.tok] then ctx.change.count = 1 end
+			end
+			leave_insert()
+			move_to(cur.line, cur.col)
+			state.normal_once = { line = cur.line, eol = cur.col > line_len(cur.line) }
+			return true
+		end
+		if tok == "ctrl-w" or tok == "ctrl-u" or tok == "ctrl-h"
+			or tok == "backspace" or tok == "backspace2" then
+			-- Native block insert owns ordinary backspace on all cursors.
+			if state.block_insert and (tok == "backspace" or tok == "backspace2" or tok == "ctrl-h") then return false end
+			log_action(tok)
+			local removed = 0
+			each_insert_cursor(function() removed = erase(tok) end)
+			if ctx and not state.insert_action_replay then
+				for _ = 1, math.min(removed, #ctx.keys) do table.remove(ctx.keys) end
+			end
+			return true
+		end
+		if tok == "ctrl-t" or tok == "ctrl-d" then
+			log_action(tok)
+			each_insert_cursor(function() shift_indent(tok == "ctrl-t" and 1 or -1) end)
+			return true
+		end
+		return false
+	end
+
+	state.replay_insert_actions = function(actions)
+		state.insert_action_replay = true
+		local ctx = state.insert_ctx
+		if ctx then
+			local c = editor.cursor()
+			ctx.start_line, ctx.start_col = c.line, c.col
+		end
+		for _, action in ipairs(actions) do
+			if type(action) == "table" then
+				state.insert_literal(action.text)
+			elseif not state.insert_control(action) then
+				local text = token_text(action)
+				if text then state.insert_literal(text) end
+			end
+		end
+		state.insert_action_replay = false
+	end
+
+	state.resume_insert = function()
+		local once = state.normal_once
+		if not once or has_pending() or state.mode ~= "normal" then return end
+		state.normal_once = nil
+		local cur = editor.cursor()
+		if state.goal == math.huge or (once.eol and once.line == cur.line and cur.col == line_len(cur.line)) then
+			editor.set_cursor(cur.line, line_len(cur.line) + 1)
+		end
+		editor.begin_undo_group()
+		begin_insert(entry_ctx("i", 1, 1))
+	end
+end
+
+do
+	state.capture_visual_change = function(tok)
+		if not state.visual or state.await_register or state.mark_pending or state.find_pending or state.textobj then return nil end
+		local op, arg, force = nil, nil, false
+		if state.replace_pending then op, arg = "replace", tok
+		elseif state.pending == "g" then
+			if tok == "u" or tok == "U" or tok == "~" then op, arg = "case", tok
+			elseif tok == "J" then op, arg = "join", false end
+		elseif state.pending ~= "" then return nil
+		elseif tok == "d" or tok == "x" then op = "d"
+		elseif tok == "c" or tok == "s" then op = "c"
+		elseif tok == "u" or tok == "U" or tok == "~" then op, arg = "case", tok
+		elseif tok == "r" then return nil
+		elseif tok == ">" or tok == "<" or tok == "=" then op, arg = "indent", tok
+		-- Vim 8.2 records the deletion portion of a Visual put for dot-repeat.
+		elseif tok == "p" or tok == "P" then op = "d"
+		elseif tok == "J" then op, arg = "join", true
+		elseif (tok == "I" or tok == "A") and state.mode == "visual_block" then op = tok
+		elseif VISUAL_LINEWISE_OPS[tok] and VISUAL_LINEWISE_OPS[tok] ~= "y" then op, force = VISUAL_LINEWISE_OPS[tok], true
+		else return nil end
+		local sl, sc, el, ec = visual_range()
+		if state.mode == "visual" and state.visual.dollar then
+			el = math.max(state.visual.al, state.visual.cl)
+			ec = line_len(el) + 2
+		end
+		local width = ec - sc
+		if state.mode == "visual_block" then
+			local top, bot, left, right = block_rect()
+			sl, el, sc, width = top, bot, left, right - left + 1
+		end
+		return { kind = "visual", mode = state.mode, op = op, arg = arg, force = force,
+			rows = el - sl + 1, width = math.max(1, width), end_col = math.max(1, ec - 1),
+			dollar = state.visual.dollar or state.goal == math.huge, count = state.count or 1, register = state.register }
+	end
+
+	state.run_visual_change = function(p)
+		local cur = editor.cursor()
+		local logical_end = line_count()
+		if logical_end > cur.line and line_len(logical_end) == 0 then logical_end = logical_end - 1 end
+		local last = math.min(logical_end, cur.line + p.rows - 1)
+		local finish = p.rows == 1 and (cur.col + p.width - 1) or p.end_col
+		if p.mode == "visual_block" then finish = cur.col + p.width - 1 end
+		if p.dollar then finish = max_col(line_runes(last)) + (p.mode == "visual" and 1 or 0) end
+		set_mode(p.mode)
+		state.visual = { al = cur.line, ac = cur.col, cl = last, cc = finish, dollar = p.dollar }
+		state.register = p.register
+		visual_render()
+		if p.op == "case" then visual_case(p.arg == "u" and "lower" or p.arg == "U" and "upper" or "swap")
+		elseif p.op == "replace" then visual_replace_char(p.arg)
+		elseif p.op == "join" then visual_join(p.arg)
+		elseif p.op == "indent" then visual_indent(p.arg, p.count)
+		elseif p.op == "paste" then visual_paste()
+		elseif p.op == "I" or p.op == "A" then handle_visual(p.op == "A" and not p.dollar and "I" or p.op)
+		else visual_operator(p.op, p.force) end
+		if state.mode == "insert" then replay_insert("visual", p.text, 1, p.actions) end
+	end
+end
+
 HANDLERS = {
 	normal = handle_normal,
 	insert = handle_insert,
@@ -5503,10 +6448,14 @@ HANDLERS = {
 -- macro recording, the insert-mode change log -- hangs off here rather than off
 -- the individual handlers.
 dispatch = function(tok)
+	if (state.macro.playing > 0 or (state.executing_normal or 0) > 0) and vim6.feed_command_line(tok) then
+		return true
+	end
 	local handler = HANDLERS[state.mode]
 	if not handler then
 		return false
 	end
+	local visual_change = state.capture_visual_change(tok)
 
 	-- `q` stops recording, and must not be recorded as part of the macro.
 	if state.macro.recording and state.mode == "normal" and tok == "q" and not has_pending() then
@@ -5515,6 +6464,8 @@ dispatch = function(tok)
 	end
 
 	local ctx = state.insert_ctx
+	if ctx then ctx.logged = false end
+	local once = state.normal_once
 	local typing = (state.mode == "insert" or state.mode == "replace")
 	-- Sampled before the handler runs: the `a` of `qa` starts the recording and
 	-- must not become the macro's first key.
@@ -5527,22 +6478,44 @@ dispatch = function(tok)
 	end
 
 	local handled = handler(tok)
+	if visual_change then
+		if state.mode == "insert" then
+			local insert = state.insert_ctx
+			if not insert then
+				local cur = editor.cursor()
+				insert = { keys = {}, actions = {}, count = 1, start_line = cur.line, start_col = cur.col }
+				state.insert_ctx = insert
+			end
+			insert.change = visual_change
+		elseif state.mode == "normal" then record_change(visual_change) end
+	end
+	if once and state.normal_once == once then
+		if state.mode == "insert" or state.mode == "replace" then
+			state.normal_once = nil
+		elseif not ttt.command_line.active() then
+			state.resume_insert()
+		end
+	end
 
 	-- Insert mode passes printable keys through to the editor, which types them.
 	-- During a macro replay there is no editor doing that, so this does it.
-	if not handled and typing and state.macro.playing > 0 then
+	if not handled and typing and (state.macro.playing > 0 or (state.executing_normal or 0) > 0) then
 		local txt = token_text(tok)
 		if txt then
-			local cur = editor.cursor()
-			local l, c = insert_and_advance(cur.line, cur.col, txt)
-			editor.set_cursor(l, c)
+			if state.block_insert then state.insert_literal(txt)
+			else
+				local cur = editor.cursor()
+				local l, c = insert_and_advance(cur.line, cur.col, txt)
+				editor.set_cursor(l, c)
+			end
 			handled = true
 		end
 	end
 
 	-- Log the typed text for `.` and for `{count}i`. A key that cannot be
 	-- rendered as text makes the session non-repeatable rather than wrong.
-	if ctx and typing and not ESCAPE_TOKENS[tok] then
+	if ctx and typing and not ESCAPE_TOKENS[tok] and tok ~= "ctrl-c" and not ctx.logged then
+		ctx.actions[#ctx.actions + 1] = tok
 		if tok == "backspace" or tok == "backspace2" then
 			if #ctx.keys > 0 then
 				table.remove(ctx.keys)
@@ -5573,7 +6546,8 @@ dispatch = function(tok)
 		end
 	end
 
-	if was_recording and state.macro.recording and state.macro.playing == 0 and (handled or typing) then
+	if was_recording and state.macro.recording and state.macro.playing == 0
+		and (state.executing_normal or 0) == 0 and (handled or typing) then
 		local keys = state.macro.keys
 		keys[#keys + 1] = tok
 	end
@@ -5581,7 +6555,12 @@ dispatch = function(tok)
 	return handled
 end
 
+state.dispatch = dispatch
+
 local function on_key(ev)
+	local file = editor.file_path()
+	if state.current_file and state.current_file ~= file then state.alternate_file = state.current_file end
+	state.current_file = file
 	if not state.enabled then
 		return false
 	end
@@ -5630,7 +6609,7 @@ render_status()
 -- raises a Lua error, so each call is pcall'd. vim.enabled=false starts with Vim
 -- mode off (re-enable from the command palette); vim.clipboard=true mirrors the
 -- unnamed register to the system clipboard on every yank/delete.
-ttt.set_timeout(0, function()
+ttt.set_timeout(10, function()
 	local function get_setting(key, default)
 		local ok, mod = pcall(require, "ttt.settings")
 		if not ok or type(mod) ~= "table" or type(mod.get) ~= "function" then

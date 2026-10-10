@@ -21,9 +21,14 @@ The goal is full Vim parity. [SPEC.md](SPEC.md) is the per-key checklist
 
 ### Modes
 
-`i`/`a`/`I`/`A`/`o`/`O` enter insert, `R` replace, `gi` resumes insert where it
+`i`/`a`/`I`/`A`/`gI`/`o`/`O` enter insert, `R` replace, `gi` resumes insert where it
 was last left, `Esc`/`Ctrl-[` return to normal. Printable keys are swallowed in
 normal mode, never typed.
+
+Insert mode handles `Ctrl-W` (delete word), `Ctrl-U` (delete the inserted line
+prefix), `Ctrl-H` (backspace), `Ctrl-T`/`Ctrl-D` (indent/dedent), and `Ctrl-R`
+followed by a register. `Ctrl-O` runs one complete normal command and resumes
+insertion; `Ctrl-C` exits without expanding a counted insertion.
 
 ### Motions
 
@@ -31,7 +36,8 @@ Every motion accepts a `{count}` prefix. `h` `j` `k` `l` (with sticky goal
 column), `w`/`W`/`b`/`B`/`e`/`E`/`ge`/`gE`, `0` `^` `$` `g_`, `gg`/`G` (with
 `{n}gg`/`{n}G`), `f`/`F`/`t`/`T` + `;`/`,`, `%` bracket match, `{`/`}`
 paragraphs, `H`/`M`/`L`, `Ctrl-D`/`Ctrl-U`/`Ctrl-F`/`Ctrl-B`, `PgUp`/`PgDn`,
-`Ctrl-E`/`Ctrl-Y`, `zz`/`zt`/`zb`.
+`Ctrl-E`/`Ctrl-Y`, `zz`/`zt`/`zb` and `z.`/`z<CR>`/`z-`, unclosed bracket
+motions `[(`/`])`/`[{`/`]}`, and jump-list navigation `Ctrl-O`/`Ctrl-I`.
 
 ### Operators
 
@@ -77,23 +83,33 @@ loops.
 
 ### Dot repeat
 
-`.` repeats the last buffer-changing command, `{count}.` re-runs it with a new
-count, and counts on insert-entry commands (`3i`, `5a`) type once and repeat on
-`Esc` — always exactly one undo step.
+`.` repeats the last buffer-changing command, including visual operators and
+block insertions. Visual repeats preserve the region's size and ignore a new
+dot count. Normal repeats accept `{count}.`, and counted insert-entry commands
+(`3i`, `5a`) type once and repeat on `Esc` — one undo step for the whole edit.
+`g;`/`g,` navigate the buffer's change list.
 
 ### Search
 
 `/` and `?` with a live cursor preview, `n`/`N` (with `{count}`), `*`/`#` for
-the word under the cursor, and search as an operator target (`d/pat`). Matches
-are highlighted editor-wide (`hlsearch`); `:noh` clears them.
+the word under the cursor, `g*`/`g#` for partial-word matches, and search as an
+operator target (`d/pat`). Searches extend visual selections; `gn` selects a
+match and `cgn` changes it, with `.` finding the next match. Matches are
+highlighted editor-wide (`hlsearch`); `:noh` clears them.
 
 ### Ex commands
 
 `:{n}`, `:$`, `:.`, `:w`, `:w {file}`, `:q`, `:q!`, `:wq`, `:x`, `:e {file}`,
-`:noh`, `:reg`, `:marks`, and `:[range]s/…` substitution with `g`/`i`/`c` flags
+`:noh`, `:reg`, `:marks`, `:m`, `:t`/`:co`, `:y`, `:put`, `:normal`, `@:`,
+`:g`/`:v` over supported Ex commands, and `:[range]s/…` substitution with `g`/`i`/`c` flags
 (a whole run is one undo step). Vim regexes are translated to Lua patterns and
 anything untranslatable is **rejected with an error, never guessed at** — see
 REFERENCE.md for the exact subset.
+
+Visual `:` prefills `:'<,'>`. Ranges accept named/visual marks and relative
+offsets (`'a+2`, `.-1`, `+3`). `ZZ` and `ZQ` use the existing `:x` and `:q!`
+handlers. Paste variants `gp`/`gP` advance past the pasted text; `]p`/`[P`
+adjust linewise indentation.
 
 ### Editor integration
 
@@ -106,11 +122,10 @@ has no open/close-only fold command and no window model.
 
 The complete list lives in [REFERENCE.md](REFERENCE.md) — in short:
 
-- Visual-mode `/`, `?`, `n`, `N` don't extend the selection.
 - `:s` can't add or remove lines (`\r` rejected); empty pattern and `~`
   semantics differ.
-- `.` doesn't repeat visual-mode operators; insert sessions with pass-through
-  keys aren't repeatable.
+- Insert sessions with pass-through keys aren't repeatable. Clipboard insertions
+  delegate to core and split undo history.
 - Marks aren't per-buffer; uppercase marks aren't global.
 - `"+`/`"*` round-trip through `editor.copy`/`paste`, so the register kind is
   lost; shiftwidth is hardcoded to 4; `o`/`O` don't autoindent; `==` is a

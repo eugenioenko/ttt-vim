@@ -54,10 +54,24 @@ Normal mode overrides `Ctrl-D`, `Ctrl-U`, `Ctrl-E`, `Ctrl-F`, `Ctrl-Y`,
 `editor.autocomplete`, `editor.redo`, `search.find`, `editor.selectAll`,
 `editor.cut` and `search.replace`. `Ctrl-V` (`editor.paste`) is overridden the
 same way, for visual block mode, and `Ctrl-W` (`tab.close`) is a prefix. Those
-commands remain reachable from insert mode, the menus, the command palette, and
-with Vim mode disabled. Close-tab also stays on the tab bar.
+commands remain reachable from the menus, the command palette, and with Vim
+mode disabled. Close-tab also stays on the tab bar. In insert mode, `Ctrl-W`
+deletes a word, `Ctrl-U` deletes the inserted line prefix, `Ctrl-R` inserts a
+register, and `Ctrl-D` dedents; they do not fall through to core bindings.
 
 ### Operators and motions
+
+Insert-mode `Ctrl-W`, `Ctrl-U`, and `Ctrl-H` delete preceding text without
+affecting yank/delete registers. `Ctrl-T`/`Ctrl-D` round indentation to the next
+or previous multiple of four spaces. These edits stay in the insert undo group
+and are recorded for dot-repeat. `Ctrl-R {reg}` inserts a text register at the
+insertion cursor, including linewise newlines; repeat uses the inserted text.
+Clipboard insertion delegates to core and breaks the undo group. Read-only
+registers `%`, `#`, `/`, `:`, and `.` provide file names, the last search/Ex
+command, and inserted text; expression registers are not supported. `Ctrl-O` waits for a complete
+normal-mode command (including operator prefixes or a command-line submission),
+then resumes insertion in a new undo group. `Ctrl-C` exits without repeating a
+counted insert.
 
 Full `{count}{operator}{count}{motion|textobject}` composition — the two counts
 multiply, so `2d3w` deletes six words. Every motion is a valid operator target,
@@ -110,8 +124,12 @@ A text object *sets* the selection to the object, so `viw` selects a word and
 
 Blockwise `I`, `A` and `c` place a cursor on every row and hand typing to ttt's
 native multi-cursor path, so the whole thing — the block edit plus everything
-typed before `Esc` — is a single undo step. Rows too short to reach the block's
-left edge are skipped rather than padded.
+typed before `Esc` — is a single undo step. Insert positions on short rows clamp
+to the end of the row.
+
+Visual `$` includes the line break in characterwise mode. Visual `/`, `?`, `n`,
+and `N` extend the selection; cancelling search restores its original endpoint.
+Visual `:` saves the `<`/`>` marks and prefills `:'<,'>`.
 
 ### Registers
 
@@ -130,6 +148,8 @@ rows with spaces and creating lines past the end of the buffer).
 | `"-` | The last small (single-line, charwise) delete |
 | `"_` | Blackhole — writes are discarded and the unnamed register is left alone |
 | `"+` `"*` | System clipboard (see the gaps below) |
+| `"%` `"#` | Current and alternate file names (read-only) |
+| `":` `".` `"/` | Last Ex command, inserted text, and search pattern (read-only) |
 
 ### Marks
 
@@ -156,6 +176,12 @@ mode — rather than replaying keystrokes, so `.` is always exactly one undo ste
 A yank changes nothing, so it leaves `.` armed with the previous change rather
 than disarming it.
 
+Visual repeats save the selection's mode, height, width/end column, and `$`
+edge, plus the operator and inserted text. They apply that region at the new
+cursor, ignoring a new dot count as Vim does. Block `I`, `A`, and `c` repeat
+across the saved number of rows. Vim 8.2 repeats the deletion portion of a
+visual paste; this behavior is checked against the oracle too.
+
 Counts on insert-entry commands work off the same change log: `3i`, `5a` and
 `3o` type their text once and repeat it on `Esc`, all inside one undo step.
 
@@ -174,6 +200,10 @@ detected, so older ttt builds skip highlighting); `:noh` clears them. Search is
 case sensitive by default; `\c` anywhere in the pattern makes that one search
 case insensitive, `\C` forces it back on.
 
+`g*`/`g#` omit word boundaries. `gn`/`gN` select the current or next/previous
+match; a count selects the nth match. `cgn` changes the match and dot-repeat
+searches again from the new cursor.
+
 ### Ex commands
 
 `:{n}`, `:$` and `:.` jump to a line; a bare range lands on its last address, so
@@ -181,11 +211,36 @@ case insensitive, `\C` forces it back on.
 **directory of the file being edited**, not the process working directory — ttt
 is normally launched from somewhere else entirely.
 
+Ranges accept marks (`'a`, `'<`, `'>`) and relative offsets (`+2`, `.-1`,
+`'a+3-1`). A semicolon evaluates the second address relative to the first.
+`:m` moves lines, `:t`/`:co` copy them, `:y` yanks them, and `:put[!]` inserts a
+text register linewise after/before the addressed line. Destination zero means
+before the first line. Moves carry marks on the source lines to their new rows.
+
+`:[range]normal[!] {keys}` runs commands through the same dispatcher as real
+keys and macros; a range starts each command at column one, while an omitted
+range retains the current cursor. An unfinished insertion is closed at the
+end. `@:` repeats the last submitted Ex command; `@@` also repeats it after `@:`.
+
+`:g/{pattern}/{ex}`, `:g!`, and `:v` use the supported pattern subset and the
+supported Ex commands. They select original lines before executing, track those
+lines across edits, and group the whole run into one undo step. New matching
+copies are not visited. Empty patterns reuse the previous search; an omitted
+command displays all matching lines together. Confirmed substitutions pause the
+global loop for each answer and keep the entire operation in one undo step.
+Recursive globals are rejected. The final ttt separator line is excluded from
+whole-buffer global ranges and from the new Ex line operations' `$` address.
+
+Jump history (`Ctrl-O`, `Ctrl-I`, terminal `Tab`) keeps up to 100 positions and
+removes older entries on the same file/line. Change history (`g;`, `g,`) keeps
+up to 100 positions per file, coalescing nearby edits on the same line. Both
+accept counts and track inserted/deleted lines.
+
 ### Substitution
 
 `:[range]s{delim}{pattern}{delim}{replacement}{delim}[flags]`. The delimiter is
 whatever character follows the `s`, so `:s#a#b#` works as well as `:s/a/b/`.
-Ranges are none (the current line), `%`, `{n}`, `{n},{m}` and `.,$`. Flags are
+Ranges use the Ex address grammar above. Flags are
 `g`, `i` and `c`; with `c` the command line becomes the prompt, and a single
 `y`, `n`, `a` or `q` answers it — no Enter needed.
 
@@ -308,18 +363,13 @@ approximated (see the gaps below).
 - **`:s` with an empty pattern reuses the last *search* pattern**, not the last
   *substitute* pattern, and `~` in a replacement is a literal tilde rather than
   the previous replacement.
-- **`/`, `?`, `n`, `N` and `:` are normal-mode only.** In visual mode they fall
-  through; Vim would extend the selection to the match and prefill `:'<,'>`.
-- **Only `{n}`, `.`, `$` and `%` are valid addresses.** `:/pat/`, `:'a,'b`,
-  `:+3` and `:-2` are not parsed.
+- **Search-pattern Ex addresses (`:/pat/`) are not parsed.** Numeric, current/end,
+  mark, visual-mark, and relative addresses are supported.
 - **Blockwise `A` does not pad short rows.** Vim fills with spaces out to the
   block's right edge; here the append clamps to the end of the row.
 - **Text objects replace the selection rather than growing it.** `viw` selects
   the word; repeating `iw` re-selects the same word instead of extending to the
   next one.
-- **`.` does not repeat a visual-mode operator.** Vim re-applies it to a
-  same-sized region from the cursor; here a visual operator records no payload,
-  so `.` keeps repeating the last normal-mode change instead.
 - **A macro only replays keys the plugin owns.** Pass-through keys (arrows,
   `Ctrl-S`, chords) are recorded but do nothing on replay, because the replay
   feeds tokens to the plugin dispatcher rather than to the terminal. Text typed
@@ -386,12 +436,17 @@ cursor one column left the way Vim does, then clamps.
 
 **Undo atomicity.** Every Vim operation is exactly one undo step — `3x` undoes
 as one `u`. Each edit is bracketed by `editor.begin_undo_group()` /
-`end_undo_group()`. Undo transactions do **not** nest: `BeginTransaction` resets
+`end_undo_group()`. Core undo transactions do **not** nest: `BeginTransaction` resets
 the transaction start index (`internal/core/undo/undo.go`), so a second `begin`
 mid-operation silently drops everything before it from the group. Commands that
 edit *and then* enter insert mode (`o`, `C`, `s`, `S`, `gi`) therefore open the
 group themselves and let `leave_insert()` close it on `Esc`, which is what makes
 `o` + typing + `Esc` a single undo.
+
+The editor shim now counts nested plugin groups, opening the core transaction
+only for the outermost one. This lets `:normal` and `:global` reuse existing
+editing commands inside one transaction. Clipboard commands still own their
+core transactions and retain the separate-step limitation described above.
 
 **`o` on the last line.** `PluginEditorAPI.Insert` rejects `line >= len(Lines)`
 (`internal/app/plugin_api.go`), so `o` cannot address the line *after* the last

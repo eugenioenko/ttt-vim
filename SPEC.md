@@ -9,13 +9,13 @@ behave, and why the gaps exist, is in [REFERENCE.md](REFERENCE.md).
 |---|---|
 | **Impl** | ttt-vim implements it |
 | **Unit** | covered by the vitest suite (`tests/vim-*.test.js`) |
-| **Fuzz** | checked against real Vim by the differential fuzzer: in the random alphabet (`tests/fuzz/alphabet.js`) or a fixed case in `tests/fuzz/differential.test.js` |
+| **Fuzz** | checked against real Vim: in the random alphabet (`tests/fuzz/alphabet.js`) or a fixed differential case in `tests/fuzz/differential.test.js` or a feature test |
 
 ✅ done · 🟡 partial (only some keys in the row, or see the note in the action) · ⬜ not yet · 🚫 needs a ttt core feature first · — not applicable
 
-**Totals:** 358 items. 158 implemented, 9 partial,
-163 not yet, 28 blocked on ttt core. 138 fully
-unit tested, 41 fully fuzz tested.
+**Totals:** 360 items. 201 implemented, 10 partial,
+121 not yet, 28 blocked on ttt core. 181 fully
+unit tested, 80 fully fuzz tested.
 
 ## Saving & Exiting
 
@@ -28,10 +28,10 @@ unit tested, 41 fully fuzz tested.
 | `:update` | write only if the buffer was modified | ⬜ | ⬜ | ⬜ |
 | `:w !sudo tee %` | write the current file using sudo | ⬜ | ⬜ | ⬜ |
 | `:wq` `:x` | write the current file and quit | ✅ | ✅ | ⬜ |
-| `ZZ` | write the current file and quit | ⬜ | ⬜ | ⬜ |
+| `ZZ` | write the current file and quit (same handler as `:x`) | ✅ | ✅ | ⬜ |
 | `:q` | quit (prompts when there are unsaved changes) | ✅ | ✅ | ⬜ |
 | `:q!` | quit and throw away unsaved changes | ✅ | ✅ | ⬜ |
-| `ZQ` | quit and throw away unsaved changes | ⬜ | ⬜ | ⬜ |
+| `ZQ` | quit and throw away unsaved changes | ✅ | ✅ | ⬜ |
 | `:cq` | quit with an error exit code | ⬜ | ⬜ | ⬜ |
 
 ## Navigation
@@ -69,8 +69,8 @@ unit tested, 41 fully fuzz tested.
 | `%` | matching bracket | ✅ | ✅ | ⬜ |
 | `[[` `]]` | backward, forward section start | ⬜ | ⬜ | ⬜ |
 | `[]` `][` | backward, forward section end | ⬜ | ⬜ | ⬜ |
-| `[(` `])` | backward, forward unclosed `(`, `)` | ⬜ | ⬜ | ⬜ |
-| `[{` `]}` | backward, forward unclosed `{`, `}` | ⬜ | ⬜ | ⬜ |
+| `[(` `])` | backward, forward unclosed `(`, `)` | ✅ | ✅ | ✅ |
+| `[{` `]}` | backward, forward unclosed `{`, `}` | ✅ | ✅ | ✅ |
 | `gj` `gk` | down, up one visual (wrapped) line | ⬜ | ⬜ | ⬜ |
 
 ### Scrolling
@@ -78,11 +78,11 @@ unit tested, 41 fully fuzz tested.
 | Key | Action | Impl | Unit | Fuzz |
 |---|---|:-:|:-:|:-:|
 | `zz` | center the screen on the cursor | ✅ | ✅ | ⬜ |
-| `z.` | center the screen, cursor on the first non-blank | ⬜ | ⬜ | ⬜ |
+| `z.` | center the screen, cursor on the first non-blank | ✅ | ✅ | ⬜ |
 | `zb` | cursor line at the bottom | ✅ | ✅ | ⬜ |
-| `z-` | cursor line at the bottom, cursor on the first non-blank | ⬜ | ⬜ | ⬜ |
+| `z-` | cursor line at the bottom, cursor on the first non-blank | ✅ | ✅ | ⬜ |
 | `zt` | cursor line at the top | ✅ | ✅ | ⬜ |
-| `z<CR>` | cursor line at the top, cursor on the first non-blank | ⬜ | ⬜ | ⬜ |
+| `z<CR>` | cursor line at the top, cursor on the first non-blank | ✅ | ✅ | ⬜ |
 | `zh` `zl` | scroll one character left, right | ⬜ | ⬜ | ⬜ |
 | `zH` `zL` | scroll half a screen left, right | ⬜ | ⬜ | ⬜ |
 | `Ctrl-B` | back one full screen (core reserves it for `sidebar.toggle`; `PgUp` works) | 🚫 | — | — |
@@ -92,12 +92,12 @@ unit tested, 41 fully fuzz tested.
 | `Ctrl-E` | scroll the screen up one line | ✅ | ✅ | ⬜ |
 | `Ctrl-Y` | scroll the screen down one line | ✅ | ✅ | ⬜ |
 | `PgDn` `PgUp` | forward, back one full screen | ✅ | ✅ | ⬜ |
-| `Ctrl-O` | previous location in the jump list | ⬜ | ⬜ | ⬜ |
-| `Ctrl-I` | next location in the jump list | ⬜ | ⬜ | ⬜ |
+| `Ctrl-O` | previous location in the jump list, with counts | ✅ | ✅ | ✅ |
+| `Ctrl-I` | next location in the jump list (`Tab` is its terminal alias) | ✅ | ✅ | ✅ |
 | ` `` ` | jump to the last jump location | ✅ | ✅ | ⬜ |
 | `` `. `` | jump to the last edit location | ✅ | ✅ | ⬜ |
 | `'.` | jump to the start of the line of the last edit | ✅ | ⬜ | ⬜ |
-| `g;` `g,` | backward, forward through the change list | ⬜ | ⬜ | ⬜ |
+| `g;` `g,` | backward, forward through the buffer's change list, with counts | ✅ | ✅ | ✅ |
 
 ## Editing
 
@@ -106,11 +106,11 @@ unit tested, 41 fully fuzz tested.
 | Key | Action | Impl | Unit | Fuzz |
 |---|---|:-:|:-:|:-:|
 | `Esc` `Ctrl-[` | exit insert mode | ✅ | 🟡 | 🟡 |
-| `Ctrl-C` | exit insert mode | ⬜ | ⬜ | ⬜ |
+| `Ctrl-C` | exit insert mode without repeating a counted insertion | ✅ | ✅ | ✅ |
 | `i` `a` | insert before, after the cursor | ✅ | ✅ | ✅ |
 | `I` `A` | insert at the start, end of the line | ✅ | ✅ | ✅ |
 | `gi` | insert at the last insert location | ✅ | ✅ | ⬜ |
-| `gI` | insert at the first column | ⬜ | ⬜ | ⬜ |
+| `gI` | insert at the first column | ✅ | ✅ | ✅ |
 | `o` `O` | open a line below, above | ✅ | ✅ | ✅ |
 | `R` | replace mode | ✅ | ✅ | ⬜ |
 | `gR` | virtual replace mode | ⬜ | ⬜ | ⬜ |
@@ -123,7 +123,7 @@ unit tested, 41 fully fuzz tested.
 | `u` | undo | ✅ | ✅ | ✅ |
 | `U` | restore the last changed line | ⬜ | ⬜ | ⬜ |
 | `Ctrl-R` | redo | ✅ | ✅ | ✅ |
-| `.` | repeat the last change (not after a visual-mode operator) | ✅ | ✅ | ⬜ |
+| `.` | repeat the last change, including visual operators | ✅ | ✅ | ✅ |
 | `{n}.` | repeat the last change with count {n} | ✅ | ✅ | ⬜ |
 
 ### Basic Editing
@@ -160,18 +160,19 @@ unit tested, 41 fully fuzz tested.
 
 | Key | Action | Impl | Unit | Fuzz |
 |---|---|:-:|:-:|:-:|
-| `Ctrl-W` | delete the word before the cursor | ⬜ | ⬜ | ⬜ |
-| `Ctrl-U` | delete back to the start of the insert | ⬜ | ⬜ | ⬜ |
-| `Ctrl-T` `Ctrl-D` | indent, dedent the line | ⬜ | ⬜ | ⬜ |
+| `Ctrl-W` | delete the word before the cursor (consumes core's tab-close binding) | ✅ | ✅ | ✅ |
+| `Ctrl-U` | delete back to the start of the insert, or the line start if no new text precedes the cursor | ✅ | ✅ | ✅ |
+| `Ctrl-H` | backspace, including soft tabs and joining lines | ✅ | ✅ | ✅ |
+| `Ctrl-T` `Ctrl-D` | indent, dedent the line (shiftwidth 4) | ✅ | ✅ | ✅ |
 | `Ctrl-Y` `Ctrl-E` | insert the character above, below the cursor | ⬜ | ⬜ | ⬜ |
-| `Ctrl-R {reg}` | insert register {reg} | ⬜ | ⬜ | ⬜ |
+| `Ctrl-R {reg}` | insert text and read-only registers; clipboard delegates to core (expression register is separate below) | ✅ | ✅ | ✅ |
 | `Ctrl-G u` | break the undo chain | ⬜ | ⬜ | ⬜ |
 | `Ctrl-V {c}` | insert {c} literally | ⬜ | ⬜ | ⬜ |
 | `Ctrl-V {n}` `Ctrl-V u{n}` | insert a character by code | ⬜ | ⬜ | ⬜ |
 | `Ctrl-A` | insert the previously inserted text | ⬜ | ⬜ | ⬜ |
 | `Ctrl-@` | insert the previously inserted text and leave insert mode | ⬜ | ⬜ | ⬜ |
 | `Ctrl-P` `Ctrl-N` | keyword completion | ⬜ | ⬜ | ⬜ |
-| `Ctrl-O {cmd}` | run one normal-mode command | ⬜ | ⬜ | ⬜ |
+| `Ctrl-O {cmd}` | run one complete normal-mode command, then resume insertion | ✅ | ✅ | ✅ |
 | `Alt-{cmd}` | run one normal-mode command | ⬜ | ⬜ | ⬜ |
 | `Ctrl-X Ctrl-E` `Ctrl-X Ctrl-Y` | scroll up, down | ⬜ | ⬜ | ⬜ |
 
@@ -180,8 +181,8 @@ unit tested, 41 fully fuzz tested.
 | Key | Action | Impl | Unit | Fuzz |
 |---|---|:-:|:-:|:-:|
 | `p` `P` | paste after, before the cursor | ✅ | ✅ | ✅ |
-| `]p` `[P` | paste with the indent adjusted | ⬜ | ⬜ | ⬜ |
-| `gp` `gP` | paste, leaving the cursor after the new text | ⬜ | ⬜ | ⬜ |
+| `]p` `[P` | paste with the indent adjusted (`]P` and `[p` alias `[P`) | ✅ | ✅ | ✅ |
+| `gp` `gP` | paste, leaving the cursor after the new text | ✅ | ✅ | ✅ |
 | `yy` `{n}yy` | yank a line, {n} lines | ✅ | ✅ | ✅ |
 | `yl` `vy` | yank one character | ✅ | 🟡 | 🟡 |
 | `yw` `yiw` `yaw` | yank to the next word, inner word, a word | ✅ | 🟡 | ✅ |
@@ -203,10 +204,10 @@ unit tested, 41 fully fuzz tested.
 
 | Key | Action | Impl | Unit | Fuzz |
 |---|---|:-:|:-:|:-:|
-| `:{range}y` | yank {range} | ⬜ | ⬜ | ⬜ |
-| `:{range}m{line}` | move {range} below {line} | ⬜ | ⬜ | ⬜ |
-| `:{range}co{line}` `:{range}t{line}` | copy {range} below {line} | ⬜ | ⬜ | ⬜ |
-| `+n` `-n` addresses | relative line addresses (`:-2co .`) | ⬜ | ⬜ | ⬜ |
+| `:{range}y` | yank {range}, with optional register and count | ✅ | ✅ | ✅ |
+| `:{range}m{line}` | move {range} below {line}, preserving marks on moved lines | ✅ | ✅ | ✅ |
+| `:{range}co{line}` `:{range}t{line}` | copy {range} below {line} | ✅ | ✅ | ✅ |
+| `+n` `-n` addresses | relative line addresses, including offsets after marks and semicolon ranges | ✅ | ✅ | ✅ |
 
 ## Visual Mode
 
@@ -226,10 +227,10 @@ unit tested, 41 fully fuzz tested.
 | `I` `A` (block) | insert, append on every row of the block (`A` does not pad short rows) | ✅ | ✅ | ⬜ |
 | `X` `D` `S` `C` `R` `Y` | force the operation linewise | ✅ | 🟡 | ⬜ |
 | repeated text object | grow the selection (`vi(` then `i(` selects the outer block) | ⬜ | ⬜ | ⬜ |
-| `:` | prefill `:'<,'>` | ⬜ | ⬜ | ⬜ |
-| `/` `?` `n` `N` | extend the selection to a match | ⬜ | ⬜ | ⬜ |
-| `.` after a visual operator | repeat on a same-sized region | ⬜ | ⬜ | ⬜ |
-| `Ctrl-V` `}A;` then `.` | repeat a block append | ⬜ | ⬜ | ⬜ |
+| `:` | prefill `:'<,'>` | ✅ | ✅ | ✅ |
+| `/` `?` `n` `N` | extend the selection to a match, with preview/cancellation and counts | ✅ | ✅ | ✅ |
+| `.` after a visual operator | repeat on a same-sized region (a new dot count is ignored, as in Vim) | ✅ | ✅ | ✅ |
+| `Ctrl-V` `}A;` then `.` | repeat a block append | ✅ | ✅ | ✅ |
 
 ### Operators
 
@@ -268,7 +269,7 @@ unit tested, 41 fully fuzz tested.
 | `at` `it` | a tag block, inner (500-line search window) | ✅ | ✅ | ⬜ |
 | `a>` `i>` | an angle-bracket block, inner | ✅ | 🟡 | ⬜ |
 | `d2i(` | counted text objects reach enclosing blocks | ✅ | ✅ | ⬜ |
-| `gn` | the next search match | ⬜ | ⬜ | ⬜ |
+| `gn` `cgn` | select or change the current/next search match; counts select the nth match | ✅ | ✅ | ✅ |
 
 ## Search & Replace
 
@@ -277,7 +278,7 @@ unit tested, 41 fully fuzz tested.
 | Key | Action | Impl | Unit | Fuzz |
 |---|---|:-:|:-:|:-:|
 | `*` `#` | search the word under the cursor forward, backward | ✅ | ✅ | ⬜ |
-| `g*` `g#` | like `*` `#`, matching partial words | ⬜ | ⬜ | ⬜ |
+| `g*` `g#` | like `*` `#`, matching partial words | ✅ | ✅ | ✅ |
 | `/pattern` | search forward | ✅ | ✅ | ⬜ |
 | `?pattern` | search backward | ✅ | ✅ | ⬜ |
 | `/pattern Ctrl-G` `/pattern Ctrl-T` | next, previous match while typing | ⬜ | ⬜ | ⬜ |
@@ -309,7 +310,7 @@ unit tested, 41 fully fuzz tested.
 | `:s/\%Vold/new/` | only inside the visual selection | ⬜ | ⬜ | ⬜ |
 | `&` `:&&` | repeat the last substitute on the line | ⬜ | ⬜ | ⬜ |
 | `g&` | repeat the last substitute on all lines | ⬜ | ⬜ | ⬜ |
-| `:'a,'b` | mark addresses | ⬜ | ⬜ | ⬜ |
+| `:'a,'b` | mark addresses, including saved visual marks | ✅ | ✅ | ✅ |
 | `:s/fred/Ctrl-R a/g` | insert a register into the command line | ⬜ | ⬜ | ⬜ |
 | `:s/x/\=expr/` | expression replacement | ⬜ | ⬜ | ⬜ |
 | `\r` `\n` in the replacement | split or join lines | ⬜ | ⬜ | ⬜ |
@@ -319,13 +320,13 @@ unit tested, 41 fully fuzz tested.
 
 | Key | Action | Impl | Unit | Fuzz |
 |---|---|:-:|:-:|:-:|
-| `:g/regex/{ex}` | run {ex} on every matching line | ⬜ | ⬜ | ⬜ |
-| `:g!/regex/{ex}` `:v/regex/{ex}` | run {ex} on every non-matching line | ⬜ | ⬜ | ⬜ |
-| `:g/regex/y {reg}` | yank matching lines into {reg} | ⬜ | ⬜ | ⬜ |
-| `:g/regex/m $` | move matching lines to the end | ⬜ | ⬜ | ⬜ |
+| `:g/regex/{ex}` | run a supported Ex command on each originally matching line, using the supported regex subset | ✅ | ✅ | ✅ |
+| `:g!/regex/{ex}` `:v/regex/{ex}` | run a supported Ex command on every non-matching line | ✅ | ✅ | ✅ |
+| `:g/regex/y {reg}` | yank matching lines into {reg}; use an uppercase register to append | ✅ | ✅ | ✅ |
+| `:g/regex/m $` | move matching lines to the end | ✅ | ✅ | ✅ |
 | `:g/regex/-1j` | join the line above each match | ⬜ | ⬜ | ⬜ |
-| `:g/^/m0` | reverse the buffer | ⬜ | ⬜ | ⬜ |
-| `:v/./d` | delete empty lines | ⬜ | ⬜ | ⬜ |
+| `:g/^/m0` | reverse the buffer | ✅ | ✅ | ✅ |
+| `:v/./d` | delete empty lines | ✅ | ✅ | ✅ |
 
 ### Regex
 
@@ -371,10 +372,11 @@ unit tested, 41 fully fuzz tested.
 | `@@` | run the last macro again | ✅ | ✅ | ⬜ |
 | recursive macros | `qqq`, `qq…@qq`, `@q` until failure (depth capped at 10) | ✅ | ✅ | ⬜ |
 | `:@{reg}` | run {reg} as an ex command | ⬜ | ⬜ | ⬜ |
-| `@:` | repeat the last ex command | ⬜ | ⬜ | ⬜ |
+| `@:` | repeat the last ex command, with counts | ✅ | ✅ | ✅ |
+| `:[range]normal[!] {keys}` | execute normal commands, finishing insert sessions automatically | ✅ | ✅ | ✅ |
 | `@.` | run the last inserted text as a macro | ⬜ | ⬜ | ⬜ |
 | `@='cmds'` | run commands from the expression register | ⬜ | ⬜ | ⬜ |
-| `:'<,'>normal @q` `:%norm @q` | run a macro over a range | ⬜ | ⬜ | ⬜ |
+| `:'<,'>normal @q` `:%norm @q` | run a macro over a range | ✅ | ✅ | ✅ |
 | `"{a-z}p` | paste a macro as text (macros are not stored in the text registers) | ⬜ | ⬜ | ⬜ |
 | `"{a-z}y$` | edit a macro by yanking text into its register | ⬜ | ⬜ | ⬜ |
 
@@ -479,17 +481,17 @@ unit tested, 41 fully fuzz tested.
 |---|---|:-:|:-:|:-:|
 | `:registers` `:display` | show the registers | ✅ | ✅ | ⬜ |
 | `:registers {reg}` `:display {reg}` | show only {reg} | ⬜ | ⬜ | ⬜ |
-| `:{line}put` `:put {reg}` | put a register below a line | ⬜ | ⬜ | ⬜ |
+| `:{line}put` `:put {reg}` | put a text register linewise (`:put!` puts before the line) | ✅ | ✅ | ✅ |
 | `:put={expr}` | put an expression below the line | ⬜ | ⬜ | ⬜ |
 | `:let @{reg}={expr}` | assign a register | ⬜ | ⬜ | ⬜ |
-| `Ctrl-R {reg}` | insert a register (insert mode, command line) | ⬜ | ⬜ | ⬜ |
+| `Ctrl-R {reg}` | insert a register (insert mode implemented; command line not yet) | 🟡 | 🟡 | 🟡 |
 | `Ctrl-R ={expr}` | insert an expression | ⬜ | ⬜ | ⬜ |
-| `Ctrl-R %` `Ctrl-R -` | insert the file name, last small delete | ⬜ | ⬜ | ⬜ |
+| `Ctrl-R %` `Ctrl-R -` | insert the file name, last small delete in insert mode | ✅ | ✅ | ✅ |
 | `:Ctrl-R Ctrl-W` `Ctrl-R Ctrl-A` `Ctrl-R Ctrl-L` | insert the word, WORD, line under the cursor | ⬜ | ⬜ | ⬜ |
 | `:Ctrl-R Ctrl-F` `Ctrl-R Ctrl-P` | insert the file path under the cursor | ⬜ | ⬜ | ⬜ |
 | `Ctrl-R Ctrl-O {reg}` | insert a register literally for `.` | ⬜ | ⬜ | ⬜ |
 | `"={expr}` `"={expr}p` `"={expr}P` | expression register | ⬜ | ⬜ | ⬜ |
-| `"%` `":` `".` `"/` | read-only registers | ⬜ | ⬜ | ⬜ |
+| `"%` `":` `".` `"/` | current file, last Ex command, inserted text, search pattern | ✅ | ✅ | ✅ |
 
 ## Diff
 

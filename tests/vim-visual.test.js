@@ -126,8 +126,8 @@ describe("vim visual: selection movement", () => {
     expect(line(screenAfter(["v", "2e", "d"], WORDS), 1)).toBe(" gamma");
   });
 
-  it("$ selects to the end of the line inclusively", () => {
-    expect(line(screenAfter(["l", "v", "$", "d"]), 1)).toBe("a");
+  it("$ includes the line break in a characterwise selection", () => {
+    expect(line(screenAfter(["l", "v", "$", "d"]), 1)).toBe("aghijkl");
   });
 
   it("f and t motions extend the selection", () => {

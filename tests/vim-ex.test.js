@@ -326,6 +326,52 @@ describe("vim ex: substitution undo atomicity", () => {
 });
 
 describe("vim ex: substitution with the c flag", () => {
+  it("global confirmation visits every target and remains one undo step", () => {
+    startVim("foo one\nbar two\nfoo three\nbar four\nfoo five\n");
+    send([":g/foo/s/foo/Q/c", "<enter>"]);
+    tui.wait(300);
+    tui.type("y");
+    tui.wait(200);
+    tui.type("n");
+    tui.wait(200);
+    tui.type("y");
+    tui.wait(300);
+    const changed = tui.snapshot();
+    tui.type("u");
+    const undone = tui.snapshot();
+    const { snapshots } = tui.run();
+    expect(line(snapshots[changed], 1)).toBe("Q one");
+    expect(line(snapshots[changed], 3)).toBe("foo three");
+    expect(line(snapshots[changed], 5)).toBe("Q five");
+    expect(line(snapshots[undone], 1)).toBe("foo one");
+    expect(line(snapshots[undone], 5)).toBe("foo five");
+  });
+
+  it("global q stops the current substitution and continues the next target", () => {
+    startVim("foo one\nfoo two\nfoo three\n");
+    send([":g/foo/s/foo/Q/c", "<enter>"]);
+    tui.wait(300);
+    tui.type("q");
+    tui.wait(200);
+    tui.type("y");
+    tui.wait(200);
+    tui.type("y");
+    tui.wait(300);
+    const done = tui.snapshot();
+    const { snapshots } = tui.run();
+    expect(line(snapshots[done], 1)).toBe("foo one");
+    expect(line(snapshots[done], 2)).toBe("Q two");
+    expect(line(snapshots[done], 3)).toBe("Q three");
+  });
+
+  it("global default print displays all matching lines", () => {
+    const s = screenAfter([":g/foo/", "<enter>"]);
+    expect(s).toContain("Lines");
+    expect(s).toContain("foo one");
+    expect(s).toContain("foo three");
+    expect(s).toContain("baz foo four");
+  });
+
   it("prompts for each match and honours y, n and a", () => {
     startVim("a1\na2\na3\na4\n");
     tui.type(":%s/a/Z/gc");
@@ -384,6 +430,32 @@ describe("vim ex: substitution with the c flag", () => {
 });
 
 describe("vim: editor integration keys", () => {
+  it("the jumplist returns across files and restores exact positions", () => {
+    dir = createTempDir();
+    const file = createTempFile(dir, "test.txt", FIXTURE);
+    createTempFile(dir, "other.txt", "other content\nnext line\n");
+    tui.start("--plugin", VIM_PLUGIN, dir, file);
+    tui.wait(300);
+    send(["jll:e other.txt", "<enter>"]);
+    tui.wait(200);
+    send(["l", "<ctrl+o>"]);
+    const back = tui.snapshot();
+    send(["<ctrl+i>"]);
+    const forward = tui.snapshot();
+    const { snapshots } = tui.run();
+    expect(snapshots[back]).toContain("foo one");
+    expect(pos(snapshots[back])).toBe("2:3");
+    expect(snapshots[forward]).toContain("other content");
+    expect(pos(snapshots[forward])).toBe("1:2");
+  });
+
+  it("Ctrl-R % inserts the current file name", () => {
+    const file = startVim();
+    send(["i", "<ctrl+r>", "%", "<esc>", "<ctrl+s>"]);
+    tui.run();
+    expect(readFile(file)).toBe(file + FIXTURE);
+  });
+
   it("gt and gT move between tabs", () => {
     dir = createTempDir();
     const file = createTempFile(dir, "test.txt", FIXTURE);

@@ -36,7 +36,9 @@ function shq(s) {
 // Pin the editing model, then the fuzzed keys, then force normal mode and save.
 // Two <Esc> unwind any pending operator / insert / visual state first.
 function buildKeyfile(tokens) {
-  const setLine = `:set ${VIM_SET}\r`;
+  // Vim opens an indented file on its first nonblank; ttt starts at column 1.
+  // Set the cursor without recording an extra jump before running the case.
+  const setLine = `:set ${VIM_SET}\r:call cursor(1,1)\r`;
   const body = tokensToVimBytes(tokens);
   const tail = "\x1b\x1b:wq!\r";
   return disambiguateEsc(setLine + body + tail);
@@ -92,8 +94,12 @@ function keyfilePipeline(bytes, vimCmd) {
   const chunks = [];
   let buf = "";
   for (const ch of bytes) {
+    if (ch === "\x03" && buf) {
+      chunks.push(buf);
+      buf = "";
+    }
     buf += ch;
-    if (ch === "u" || ch === "\x12") {
+    if (ch === "u" || ch === "\x12" || ch === "\x03") {
       chunks.push(buf);
       buf = "";
     }
@@ -104,7 +110,9 @@ function keyfilePipeline(bytes, vimCmd) {
     .join("; ");
   // shq quotes the whole -qec command as one shell word; quoting the pieces
   // individually would let the spaces between them split the option's value.
-  return `(${bursts}) | script -qec ${shq(vimCmd)} /dev/null`;
+  // Wait for Vim to put the PTY in raw mode. In particular, Ctrl-C sent while
+  // the terminal still uses cooked input would flush the pending key stream.
+  return `(sleep 0.15; ${bursts}) | script -qec ${shq(vimCmd)} /dev/null`;
 }
 
 // Encode arbitrary keyfile bytes for a single-quoted printf %b argument:
