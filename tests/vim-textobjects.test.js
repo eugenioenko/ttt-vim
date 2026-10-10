@@ -118,6 +118,21 @@ describe("text objects: words", () => {
   });
 });
 
+describe("text objects: words across lines", () => {
+  it("counted iw follows Vim's odd/even word rule", () => {
+    expect(lineOf(["c2iwX", "<escape>"], "aaa bbb ccc")).toBe("Xbbb ccc");
+    expect(lineOf(["c3iwX", "<escape>"], "aaa bbb ccc")).toBe("X ccc");
+    expect(lineOf(["c4iwX", "<escape>"], "aaa bbb ccc ddd")).toBe("Xccc ddd");
+  });
+
+  it("counted iw spans line breaks", () => {
+    const s = screenAfter(["3w", "c5iwX", "<escape>"], "alpha beta gamma\nsecond line here\nthird line\n");
+    expect(line(s, 1)).toBe("alpha beta gamma");
+    expect(line(s, 2)).toBe("X");
+    expect(line(s, 3)).toBe("third line");
+  });
+});
+
 describe("text objects: quotes", () => {
   it('di" empties a double-quoted string', () => {
     expect(lineOf(["f h", "di\""], QUOTES)).toBe('say "" now');
@@ -175,6 +190,11 @@ describe("text objects: brackets", () => {
     expect(lineOf(["jj", "fk", "di}"], BRACKETS, 3)).toBe("map{} rest");
     expect(lineOf(["jj", "fk", "diB"], BRACKETS, 3)).toBe("map{} rest");
     expect(lineOf(["jj", "fk", "da{"], BRACKETS, 3)).toBe("map rest");
+  });
+
+  it("scans forward on the line when the cursor is before the block", () => {
+    expect(lineOf(["da("], "foo(bar, baz) qux")).toBe("foo qux");
+    expect(lineOf(["di("], "foo(bar, baz) qux")).toBe("foo() qux");
   });
 
   it("di< and da< work on angle brackets", () => {
@@ -290,6 +310,12 @@ describe("text objects: paragraphs", () => {
     expect(line(s, 1)).toBe("ONE");
     expect(line(s, 2)).toBe("TWO");
     expect(line(s, 4)).toBe("three");
+  });
+
+  it("a count that overruns the paragraphs deletes nothing", () => {
+    const s = screenAfter(["3dap"], "one\n\ntwo\n");
+    expect(line(s, 1)).toBe("one");
+    expect(line(s, 3)).toBe("two");
   });
 });
 

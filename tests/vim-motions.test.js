@@ -339,3 +339,24 @@ describe("vim motions: counts and cursor semantics", () => {
     expect(snapshots[s]).not.toContain("3wbe");
   });
 });
+
+describe("vim motions: sentences and paragraph boundary", () => {
+  const SENT = "One. Two! Three? Four.";
+
+  it(") jumps to the next sentence start", () => {
+    expect(posAfter([")"], SENT)).toBe("1:6");
+    expect(posAfter(["2l", ")"], SENT)).toBe("1:6");
+    expect(posAfter(["2", ")"], SENT)).toBe("1:11");
+  });
+
+  it("( jumps to the previous sentence start and fails at the first", () => {
+    expect(posAfter(["5l", "("], SENT)).toBe("1:1");
+    expect(posAfter(["("], SENT)).toBe("1:1");
+  });
+
+  it("{ from mid-line and EOL goes to the paragraph start; a count fails at the top", () => {
+    expect(posAfter(["5l", "{"], FIXTURE)).toBe("1:1");
+    expect(posAfter(["$", "{"], FIXTURE)).toBe("1:1");
+    expect(posAfter(["$", "5", "{"], FIXTURE)).toBe("1:22");
+  });
+});

@@ -12,6 +12,17 @@ const NAMED = {
   escape: { vim: "\x1b", ttt: "escape" },
   enter: { vim: "\r", ttt: "enter" },
   "ctrl-r": { vim: "\x12", ttt: "ctrl+r" },
+  "ctrl-w": { vim: "\x17", ttt: "ctrl+w" },
+  "ctrl-u": { vim: "\x15", ttt: "ctrl+u" },
+  "ctrl-h": { vim: "\x08", ttt: "ctrl+h" },
+  "ctrl-o": { vim: "\x0f", ttt: "ctrl+o" },
+  "ctrl-i": { vim: "\x09", ttt: "ctrl+i" },
+  "ctrl-c": { vim: "\x03", ttt: "ctrl+c" },
+  "ctrl-t": { vim: "\x14", ttt: "ctrl+t" },
+  "ctrl-d": { vim: "\x04", ttt: "ctrl+d" },
+  "ctrl-v": { vim: "\x16", ttt: "ctrl+v" },
+  backspace: { vim: "\x7f", ttt: "backspace" },
+  tab: { vim: "\x09", ttt: "tab" },
 };
 
 export function isNamed(tok) {
@@ -49,7 +60,16 @@ export function tokensToTttSteps(tokens) {
   let run = "";
   const flush = () => {
     if (run) {
-      steps.push(`type ${run}`);
+      // --exec trims each step; preserve spaces at either edge explicitly.
+      let first = 0;
+      while (first < run.length && run[first] === " ") {
+        steps.push("key space");
+        first++;
+      }
+      let last = run.length;
+      while (last > first && run[last - 1] === " ") last--;
+      if (last > first) steps.push(`type ${run.slice(first, last)}`);
+      for (let i = last; i < run.length; i++) steps.push("key space");
       run = "";
     }
   };

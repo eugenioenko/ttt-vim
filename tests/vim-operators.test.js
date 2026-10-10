@@ -1,8 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import * as tui from "./tui.js";
 import { createTempDir, createTempFile, cleanupDir } from "./helpers.js";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
 import { VIM_PLUGIN } from "./env.js";
 
 // Exercise the real shipped plugin, not an inline copy.
@@ -484,5 +482,130 @@ describe("vim operators: pending state", () => {
   it("the operator does not leak into the next keystroke", () => {
     // d then Esc, then a plain dd must still delete exactly one line.
     expect(line(screenAfter(["d", "<escape>", "dd"], LINES), 1)).toBe("L2");
+  });
+});
+
+describe("vim operators: failed motions abort the operator (fuzzer C1/B4)", () => {
+  // Vim aborts the whole operator when the motion cannot move at all (bck_word
+  // and searchc clear the op on FAIL), so `c` must not enter insert mode.
+  it("c; with no prior find aborts instead of entering insert", () => {
+    const s = screenAfter(["c;", "Z"]);
+    expect(line(s, 1)).toBe("alpha beta gamma");
+    expect(s).not.toContain("-- INSERT --");
+  });
+
+  it("c, with no prior find aborts instead of entering insert", () => {
+    const s = screenAfter(["c,", "Z"]);
+    expect(line(s, 1)).toBe("alpha beta gamma");
+    expect(s).not.toContain("-- INSERT --");
+  });
+
+  it("cb at column 1 aborts instead of entering insert", () => {
+    const s = screenAfter(["cb", "Z"]);
+    expect(line(s, 1)).toBe("alpha beta gamma");
+    expect(s).not.toContain("-- INSERT --");
+  });
+
+  it("counted cb at line start aborts instead of entering insert", () => {
+    const s = screenAfter(["2", "cb", "Z"]);
+    expect(line(s, 1)).toBe("alpha beta gamma");
+    expect(s).not.toContain("-- INSERT --");
+  });
+
+  // B4: k cannot move at line 1, so the operator must abort, not operate.
+  it("dk at line 1 leaves every line intact", () => {
+    const s = screenAfter(["dk"], LINES);
+    for (let i = 1; i <= 5; i++) {
+      expect(line(s, i)).toBe(`L${i}`);
+    }
+    expect(pos(s)).toBe("1:1");
+  });
+
+  it("ck at line 1 aborts instead of entering insert", () => {
+    const s = screenAfter(["ck", "Z"], LINES);
+    expect(line(s, 1)).toBe("L1");
+    expect(s).not.toContain("-- INSERT --");
+  });
+
+  it("counted k at line 1 aborts like plain k", () => {
+    const s = screenAfter(["3", "dk"], LINES);
+    for (let i = 1; i <= 5; i++) {
+      expect(line(s, i)).toBe(`L${i}`);
+    }
+  });
+
+  it("d- at line 1 aborts like dk", () => {
+    const s = screenAfter(["d-"], LINES);
+    expect(line(s, 1)).toBe("L1");
+    expect(line(s, 2)).toBe("L2");
+  });
+
+  // B1 contract: a motion that succeeds with zero width still enters insert.
+  it("ch at column 1 still enters insert (zero-width success)", () => {
+    const s = screenAfter(["chZ"]);
+    expect(s).toContain("Zalpha beta gamma");
+    expect(s).toContain("-- INSERT --");
+  });
+
+  // A count that overshoots still operates when the motion can move at all:
+  // Vim clamps k from line 3 and deletes lines 1..3.
+  it("d3k from line 3 clamps and operates", () => {
+    const s = screenAfter(["2j", "d3k"], LINES);
+    expect(line(s, 1)).toBe("L4");
+  });
+});
+
+describe("vim operators: change range endings (fuzzer seeds 14, 78)", () => {
+  it("2c$ from column 1 replaces the lines without joining the next", () => {
+    const s = screenAfter(["2", "c$ZZ", "<escape>"]);
+    expect(line(s, 1)).toBe("ZZ");
+    expect(line(s, 2)).toBe("count 41 and 007");
+  });
+
+  it("c3b from a later line keeps the changed lines separate", () => {
+    const s = screenAfter(["2j", "c3bZZ", "<escape>"], LINES);
+    expect(line(s, 1)).toBe("ZZ");
+    expect(line(s, 2)).toBe("L3");
+  });
+
+  it("cw at a word end changes only the character under the cursor", () => {
+    expect(line(screenAfter(["$", "cwZZ", "<escape>"]), 1)).toBe("alpha beta gammZZ");
+  });
+
+  it("cw from a one-character line changes that line only", () => {
+    const s = screenAfter(["cwZZ", "<escape>"], "x\nfunction add(a, b)\n");
+    expect(line(s, 1)).toBe("ZZ");
+    expect(line(s, 2)).toBe("function add(a, b)");
+  });
+});
+
+describe("vim operators: word-back counts clamp (fuzzer seeds 50/157)", () => {
+  it("d3B from mid-word clamps at line 1 and still deletes", () => {
+    expect(line(screenAfter(["W", "d3B"]), 1)).toBe("beta gamma");
+  });
+
+  it("d3b from a later line clamps and deletes whole lines", () => {
+    const s = screenAfter(["2j", "d3b"], LINES);
+    expect(line(s, 1)).toBe("L3");
+  });
+});
+
+describe("vim operators: underscore motion (fuzzer seed 76)", () => {
+  it("d_ deletes the whole line", () => {
+    expect(line(screenAfter(["d_"]), 1)).toBe("  indented two");
+  });
+
+  it("2_ moves down to the second line's first non-blank", () => {
+    expect(posAfter(["2_"])).toBe("2:3");
+  });
+
+  it("d2_ deletes two lines", () => {
+    expect(line(screenAfter(["d2_"]), 1)).toBe("count 41 and 007");
+  });
+
+  it("c_ changes the line like cc", () => {
+    const s = screenAfter(["c_ZZ", "<escape>"]);
+    expect(line(s, 1)).toBe("ZZ");
+    expect(line(s, 2)).toBe("  indented two");
   });
 });
