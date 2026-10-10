@@ -7,11 +7,12 @@ dot-repeat, a `:` command line, and `/` search.
 
 Originally built in [ttt#386](https://github.com/eugenioenko/ttt/issues/386).
 
-> **Requires ttt 1.4.0 or newer.** The plugin depends on core additions in 1.1.0
-> (the key interceptor's precedence over Escape and the `ttt.command_line` API)
-> and on the editor/API surface shipping with 1.4.0 — the manifest declares
-> `api: 3`, so an older editor refuses to load it rather than running it
-> half-broken.
+> **Requires ttt 1.1.0 or newer.** The plugin depends on core additions in 1.1.0
+> — the key interceptor's precedence over Escape (needed to leave insert mode)
+> and the `ttt.command_line` API (needed for `:` and `/`). On older builds Esc
+> will not return you to normal mode and the command line will not open. The
+> manifest declares `api: 2`, so an older editor refuses to load it rather than
+> running it half-broken.
 
 ## What's supported
 

@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "author": "ttt",
   "entry": "init.lua",
-  "api": 3,
+  "api": 2,
   "permissions": {
     "keybindings": true,
     "editor.read": true,
