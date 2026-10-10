@@ -107,14 +107,14 @@ These are the difference between a useful fuzzer and a divergence generator.
    sides.
 
 2. **Alphabet = implemented ∩ deterministic.** The generator must only emit
-   keys ttt-vim actually implements (per `REFERENCE.md` / `cheatsheet.md`).
+   keys ttt-vim actually implements (per `SPEC.md`).
    Emitting `zf`, `gq`, unsupported folds, etc. produces guaranteed non-bug
    divergence. The alphabet is the coupling point between the fuzzer and the
    spec surface — grow it as coverage grows.
 
 3. **Allowlist intentional divergences.** ttt-vim deliberately differs from Vim
    in documented spots (`REFERENCE.md` "known gaps"): `Y` = `y$` (neovim-style,
-   not `yy`), `is`/`as` paragraph-scoped, blockwise `A` does not space-pad,
+   not `yy`), blockwise `A` does not space-pad,
    blockwise yank stored charwise, etc. Either exclude the triggering commands
    from the generator, or post-filter known-divergent outputs. Prefer
    exclusion for v1 — simpler and unambiguous.
@@ -204,5 +204,5 @@ plus `script` from util-linux for the PTY.
 3. Shrinking + reporter polish.
 4. Widen the alphabet (search, `.`, macros, blockwise), then UTF-8 corpus.
 
-See also `../../REFERENCE.md` (supported keys + known gaps — the allowlist
-source of truth).
+See also `../../SPEC.md` (supported keys and their test coverage) and
+`../../REFERENCE.md` (known gaps — the allowlist source of truth).

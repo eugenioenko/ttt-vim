@@ -16,8 +16,8 @@ Originally built in [ttt#386](https://github.com/eugenioenko/ttt/issues/386).
 
 ## What's supported
 
-The goal is full Vim parity. [REFERENCE.md](REFERENCE.md) is the exhaustive
-spec; this is the overview.
+The goal is full Vim parity. [SPEC.md](SPEC.md) is the per-key checklist
+(implemented, unit tested, fuzz tested); this is the overview.
 
 ### Modes
 
@@ -231,7 +231,9 @@ npm run fuzz:shrink 40               # delta-debug it to a minimal token sequenc
 
 ## Docs
 
-- [REFERENCE.md](REFERENCE.md) — the full spec: every supported key, the
-  substitution regex subset, design notes, and the complete known-gaps list.
-- [cheatsheet.md](cheatsheet.md) — vendored Vim cheatsheet, used as the
-  coverage checklist.
+- [SPEC.md](SPEC.md) — every Vim command from the cheatsheet, with whether it
+  is implemented, unit tested and fuzz tested against real Vim.
+- [REFERENCE.md](REFERENCE.md) — how the supported features behave, the
+  substitution regex subset, the complete known-gaps list, and design notes.
+- [cheatsheet.md](cheatsheet.md) — vendored Vim cheatsheet that SPEC.md
+  follows.
