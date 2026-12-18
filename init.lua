@@ -465,10 +465,12 @@ end
 local function word_back(count, big)
 	local cur = editor.cursor()
 	local w = walker(cur.line, cur.col)
+	local moved = false
 	for _ = 1, count do
 		if not w:back() then
 			break
 		end
+		moved = true
 		while not w:empty() and (class_of(w:ch(), big) or 0) == 0 do
 			if not w:back() then
 				break
@@ -482,6 +484,7 @@ local function word_back(count, big)
 		end
 	end
 	move_to(w.l, w.c)
+	return moved
 end
 
 -- e / E and ge / gE: scan for the next/previous end-of-word position.
@@ -506,6 +509,9 @@ end
 -- does not permanently shorten the column.
 local function vertical(dir, count)
 	local cur = editor.cursor()
+	if (dir < 0 and cur.line <= 1) or (dir > 0 and cur.line >= line_count()) then
+		return false
+	end
 	local goal = state.goal or cur.col
 	local l = clamp(cur.line + dir * count, 1, line_count())
 	local r = line_runes(l)
@@ -559,6 +565,10 @@ local function find_char(op, ch, count, skip_adjacent)
 		end
 		pos = pos + dir
 	end
+	-- A failed find discards the register prefix in Vim: `"cFo` with no `o`
+	-- behind the cursor leaves the unnamed register for the next `p`.
+	state.register = nil
+	return false
 end
 
 local REVERSE_FIND = { f = "F", F = "f", t = "T", T = "t" }
@@ -566,10 +576,10 @@ local REVERSE_FIND = { f = "F", F = "f", t = "T", T = "t" }
 local function repeat_find(count, reverse)
 	local last = state.last_find
 	if not last then
-		return
+		return false
 	end
 	local op = reverse and REVERSE_FIND[last.op] or last.op
-	find_char(op, last.ch, count, op == "t" or op == "T")
+	return find_char(op, last.ch, count, op == "t" or op == "T")
 end
 
 -- ---------------------------------------------------------------------------
@@ -711,16 +721,24 @@ local MOTIONS = {
 		move_to(cur.line, cur.col + n)
 	end,
 	["j"] = function(n)
-		vertical(1, n)
+		return vertical(1, n)
 	end,
 	["k"] = function(n)
-		vertical(-1, n)
+		return vertical(-1, n)
 	end,
 	["+"] = function(n)
-		goto_line(editor.cursor().line + n)
+		local l = editor.cursor().line
+		if l >= line_count() then
+			return false
+		end
+		goto_line(l + n)
 	end,
 	["-"] = function(n)
-		goto_line(editor.cursor().line - n)
+		local l = editor.cursor().line
+		if l <= 1 then
+			return false
+		end
+		goto_line(l - n)
 	end,
 	["0"] = function()
 		move_to(editor.cursor().line, 1)
@@ -736,6 +754,10 @@ local MOTIONS = {
 		-- Vim keeps the cursor glued to the line end for subsequent j/k.
 		state.goal = math.huge
 	end,
+	["_"] = function(n)
+		local l = clamp(editor.cursor().line + n - 1, 1, line_count())
+		move_to(l, first_non_blank(l))
+	end,
 	["w"] = function(n)
 		word_forward(n, false)
 	end,
@@ -743,10 +765,10 @@ local MOTIONS = {
 		word_forward(n, true)
 	end,
 	["b"] = function(n)
-		word_back(n, false)
+		return word_back(n, false)
 	end,
 	["B"] = function(n)
-		word_back(n, true)
+		return word_back(n, true)
 	end,
 	["e"] = function(n)
 		word_end(n, false, false)
@@ -777,10 +799,10 @@ local MOTIONS = {
 		screen_line("L", n)
 	end,
 	[";"] = function(n)
-		repeat_find(n, false)
+		return repeat_find(n, false)
 	end,
 	[","] = function(n)
-		repeat_find(n, true)
+		return repeat_find(n, true)
 	end,
 	["ctrl-d"] = function(n)
 		scroll_page(1, n, true)
@@ -1198,14 +1220,26 @@ local function change_lines(sl, el, ctx)
 end
 
 -- Delete from the cursor to the end of line (cur.line + n - 1), joining the
--- lines in between. `2D` on "aaa"/"bbb" leaves a single empty line, as in Vim.
+-- lines in between. When the range spans lines, the block must consume the
+-- end line's newline too: `2D` on "aaa"/"bbb" collapses both lines instead of
+-- leaving an empty one where the cursor was. A cursor at column 1 deletes the
+-- whole block in one replace (the next line slides up); a cursor mid-line
+-- trims its line first, then drops the lines below.
 local function delete_to_end(n)
 	local cur = editor.cursor()
 	local last = clamp(cur.line + n - 1, 1, line_count())
 	yank_charwise(cur.line, cur.col, last, line_len(last) + 1, true)
-	editor.replace(cur.line, cur.col, cur.line, line_len(cur.line) + 1, "")
 	if last > cur.line then
-		delete_lines(cur.line + 1, last)
+		if cur.col > 1 then
+			editor.replace(cur.line, cur.col, cur.line, line_len(cur.line) + 1, "")
+			delete_lines(cur.line + 1, last)
+		elseif last < line_count() then
+			editor.replace(cur.line, 1, last + 1, 1, "")
+		else
+			editor.replace(cur.line, 1, last, line_len(last) + 1, "")
+		end
+	else
+		editor.replace(cur.line, cur.col, cur.line, line_len(cur.line) + 1, "")
 	end
 end
 
@@ -1679,6 +1713,7 @@ local MOTION_KIND = {
 	["H"] = "linewise",
 	["M"] = "linewise",
 	["L"] = "linewise",
+	["_"] = "linewise",
 	["ctrl-d"] = "linewise",
 	["ctrl-u"] = "linewise",
 	["ctrl-f"] = "linewise",
@@ -1773,7 +1808,15 @@ local function apply_operator(op, sl, sc, el, ec, linewise, payload)
 			move_to(l, first_non_blank(l))
 		else
 			yank_charwise(sl, sc, el, ec, true)
-			editor.replace(sl, sc, el, ec, "")
+			if el > sl and ec == line_len(el) + 1 and sc == 1 and el < n then
+				-- Charwise range ending at EOL of a later line from column 1
+				-- (`d2$` at line start): delete the whole block in one replace
+				-- so the end line's newline goes with it, instead of leaving
+				-- an empty line where the cursor was.
+				editor.replace(sl, 1, el + 1, 1, "")
+			else
+				editor.replace(sl, sc, el, ec, "")
+			end
 			editor.set_cursor(sl, sc)
 			clamp_cursor()
 		end
@@ -1787,6 +1830,14 @@ local function apply_operator(op, sl, sc, el, ec, linewise, payload)
 			change_lines(sl, el, ctx)
 		else
 			yank_charwise(sl, sc, el, ec, true)
+			-- Unlike `d`, a change keeps the end line separate: `2c$` from
+			-- column 1 must not consume the end line's newline, and a range
+			-- ending in column 1 (`c3b`) must leave the end line empty but
+			-- present rather than joining it to the start line.
+			if el > sl and ec == 1 then
+				el = el - 1
+				ec = line_len(el) + 1
+			end
 			editor.replace(sl, sc, el, ec, "")
 			editor.set_cursor(sl, sc)
 			begin_insert(ctx)
@@ -1837,12 +1888,12 @@ local function probe_motion(fn, n, had_count)
 	local start = editor.cursor()
 	local saved_goal = state.goal
 	state.probing = true
-	fn(n, had_count)
+	local ok = fn(n, had_count)
 	state.probing = false
 	local dest = editor.cursor()
 	editor.set_cursor(start.line, start.col)
 	state.goal = saved_goal
-	return start, dest
+	return start, dest, ok ~= false
 end
 
 -- Vim: "When using the `w` motion with an operator and the last word moved over
@@ -1890,6 +1941,13 @@ local function motion_to_range(start, dest, kind)
 		sc = ec
 		el = tl
 		ec = tc
+		-- A backward range that started in column 1 (`d3b` from a line start)
+		-- must not consume the start line's newline: Vim keeps the start line
+		-- intact and deletes only the text above it.
+		if ec == 1 and sc > 1 and el > sl then
+			el = el - 1
+			ec = line_len(el) + 1
+		end
 	end
 
 	if kind == "inclusive" then
@@ -1967,54 +2025,41 @@ local function textobj_word(inner, big, count)
 		e = e + 1
 	end
 
-	local function extend_chunk(from)
-		if from >= #r then
-			return from
-		end
-		local c2 = class_of(r[from + 1], big)
-		local j = from + 1
-		while j < #r and class_of(r[j + 1], big) == c2 do
-			j = j + 1
-		end
-		return j
-	end
-
-	if inner then
-		for _ = 2, count do
-			e = extend_chunk(e)
-		end
-		return cur.line, s, cur.line, e + 1, false
-	end
-
-	if cls == 0 then
-		e = extend_chunk(e)
-		for _ = 2, count do
-			while e < #r and is_blank(r[e + 1]) do
-				e = e + 1
+	-- Keep the current line decoded while walking counted objects. A newline
+	-- takes us to the next word, without counting as a whitespace run.
+	local last, runes = cur.line, r
+	local function extend_chunk(skip_space)
+		local line, col, row = last, e + 1, runes
+		while true do
+			if skip_space then
+				while col <= #row and is_blank(row[col]) do col = col + 1 end
 			end
-			e = extend_chunk(e)
+			if col <= #row then break end
+			if line >= line_count() then return false end
+			line, col, skip_space = line + 1, 1, true
+			row = line_runes(line)
 		end
-		return cur.line, s, cur.line, e + 1, false
+		local kind = class_of(row[col], big)
+		while col < #row and class_of(row[col + 1], big) == kind do
+			col = col + 1
+		end
+		last, e, runes = line, col, row
+		return true
 	end
 
-	for _ = 2, count do
-		while e < #r and is_blank(r[e + 1]) do
-			e = e + 1
-		end
-		e = extend_chunk(e)
+	local steps = count - 1
+	if not inner and cls == 0 then steps = count end
+	for _ = 1, steps do
+		if not extend_chunk(not inner) then break end
 	end
-
-	local had_trailing = false
-	while e < #r and is_blank(r[e + 1]) do
-		e = e + 1
-		had_trailing = true
-	end
-	if not had_trailing then
-		while s > 1 and is_blank(r[s - 1]) do
-			s = s - 1
+	if not inner and cls ~= 0 then
+		local word_end = e
+		while e < #runes and is_blank(runes[e + 1]) do e = e + 1 end
+		if e == word_end then
+			while s > 1 and is_blank(r[s - 1]) do s = s - 1 end
 		end
 	end
-	return cur.line, s, cur.line, e + 1, false
+	return cur.line, s, last, e + 1, false
 end
 
 -- i"/a" and friends. Vim pairs quotes from the start of the line rather than
@@ -2094,6 +2139,16 @@ local function textobj_block(inner, open, close, count)
 	local from_l, from_c = ol, oc
 	for i = 1, count do
 		local nol, noc = find_unmatched(open, close, from_l, from_c, true)
+		if not nol and i == 1 then
+			-- Before a block, Vim can select the next pair on this line.
+			local row = line_runes(from_l)
+			for col = from_c, #row do
+				if row[col] == open then
+					nol, noc = from_l, col
+					break
+				end
+			end
+		end
 		if not nol then
 			return nil
 		end
@@ -2113,7 +2168,7 @@ local function textobj_block(inner, open, close, count)
 				from_l = ol - 1
 				from_c = math.max(1, line_len(from_l))
 			else
-				break
+				return nil
 			end
 		end
 	end
@@ -2258,17 +2313,20 @@ local function textobj_paragraph(inner, count)
 	while s > 1 and blank(s - 1) == kind do
 		s = s - 1
 	end
-	while e < n and blank(e + 1) == kind do
+	local last = n > 1 and blank(n) and n - 1 or n
+	while e < last and blank(e + 1) == kind do
 		e = e + 1
 	end
 
 	-- Each extra step swallows the next block, whose blank-ness alternates.
+	-- Vim: a count that overruns the available paragraphs aborts the whole
+	-- object (3dap on a 2-paragraph buffer deletes nothing).
 	local cur_kind = kind
 	local steps = inner and (count - 1) or count
 	for step = 1, steps do
 		local want = not cur_kind
 		local grew = false
-		while e < n and blank(e + 1) == want do
+		while e < last and blank(e + 1) == want do
 			e = e + 1
 			grew = true
 		end
@@ -2277,6 +2335,10 @@ local function textobj_paragraph(inner, count)
 			while s > 1 and blank(s - 1) == want do
 				s = s - 1
 			end
+			grew = true
+		end
+		if not grew then
+			return nil
 		end
 		cur_kind = want
 	end
@@ -2484,16 +2546,30 @@ local function run_motion_operator(tok, gprefix)
 	end
 
 	-- `cw` on a non-blank behaves like `ce`: Vim's own documented special case.
+	-- But it passes end_word the stop flag, so at a word end the first count
+	-- step stays put and `cw` changes only the character under the cursor.
 	if op == "c" and not gprefix and (tok == "w" or tok == "W") then
 		local r = line_runes(editor.cursor().line)
 		local ch = r[editor.cursor().col]
 		if ch ~= nil and not is_blank(ch) then
-			fn = MOTIONS[tok == "w" and "e" or "E"]
 			kind = "inclusive"
+			if walker(editor.cursor().line, editor.cursor().col):at_word_end(tok == "W") then
+				fn = function(cc)
+					if cc and cc > 1 then
+						word_end(cc - 1, tok == "W", false)
+					end
+				end
+			else
+				fn = MOTIONS[tok == "w" and "e" or "E"]
+			end
 		end
 	end
 
-	local start, dest = probe_motion(fn, n, had)
+	local start, dest, ok = probe_motion(fn, n, had)
+	if not ok then
+		clear_operator()
+		return
+	end
 	if not gprefix and (tok == "w" or tok == "W") then
 		dest = clip_word_motion(start, dest)
 	end
