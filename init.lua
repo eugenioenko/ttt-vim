@@ -13,6 +13,12 @@
 -- Phase 6: search, the ex command line, substitution, editor integration.
 
 local ttt = require("ttt")
+-- API 2 also shipped in ttt 1.x, where split edits can target the wrong file.
+-- Development builds and --plugin may report "dev" or an empty version.
+if not ttt.version or ttt.version():match("^v?[01]%.") then
+	error("Vim Mode requires ttt 2.0.0 or newer to edit the focused split safely")
+end
+
 local events = require("ttt.events")
 local raw_editor = require("ttt.editor")
 

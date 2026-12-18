@@ -3,11 +3,8 @@
 A Vim compatibility layer for ttt, implemented entirely as a Lua plugin.
 Tracks [issue #386](https://github.com/eugenioenko/ttt/issues/386).
 
-> **Requires ttt 1.1.0 or newer.** The plugin depends on core changes that ship
-> in 1.1.0 — the key interceptor's precedence over Escape (needed to leave
-> insert mode) and the `ttt.command_line` API (needed for `:` and `/`). On
-> older builds Esc will not return you to normal mode and the command line will
-> not open.
+> **Requires ttt 2.0.0 or newer** so Vim commands follow the focused editor
+> when you open files side by side.
 
 ## Status
 
