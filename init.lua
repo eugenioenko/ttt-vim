@@ -1808,7 +1808,8 @@ local function apply_operator(op, sl, sc, el, ec, linewise, payload)
 			move_to(l, first_non_blank(l))
 		else
 			yank_charwise(sl, sc, el, ec, true)
-			if el > sl and ec == line_len(el) + 1 and sc == 1 and el < n then
+			if payload and payload.target.t == "motion" and payload.target.tok == "$"
+				and el > sl and ec == line_len(el) + 1 and sc == 1 and el < n then
 				-- Charwise range ending at EOL of a later line from column 1
 				-- (`d2$` at line start): delete the whole block in one replace
 				-- so the end line's newline goes with it, instead of leaving
@@ -1834,7 +1835,7 @@ local function apply_operator(op, sl, sc, el, ec, linewise, payload)
 			-- column 1 must not consume the end line's newline, and a range
 			-- ending in column 1 (`c3b`) must leave the end line empty but
 			-- present rather than joining it to the start line.
-			if el > sl and ec == 1 then
+			if payload and payload.target.t == "motion" and el > sl and ec == 1 then
 				el = el - 1
 				ec = line_len(el) + 1
 			end
