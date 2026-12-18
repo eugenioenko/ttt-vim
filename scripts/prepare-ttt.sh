@@ -6,7 +6,7 @@
 #   2. ../ttt (sibling)     — a local ttt checkout: build it in place.
 #   3. clone ttt @ TTT_REF  — clone the repo and build (TTT_REF default: main).
 #
-# The Vim plugin requires ttt 2.0.0 or newer for split editors. Building from
+# The split regression test needs the focused editor fix (ttt #1840). Building from
 # source guarantees the binary matches whatever ttt ref you point at, with no
 # dependency on a published release.
 set -euo pipefail
