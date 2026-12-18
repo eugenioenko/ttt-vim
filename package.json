@@ -1,6 +1,6 @@
 {
   "name": "ttt-vim",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "type": "module",
   "description": "Vim compatibility layer for the ttt editor, as a Lua plugin.",

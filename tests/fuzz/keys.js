@@ -15,6 +15,7 @@ const NAMED = {
   "ctrl-w": { vim: "\x17", ttt: "ctrl+w" },
   "ctrl-u": { vim: "\x15", ttt: "ctrl+u" },
   "ctrl-h": { vim: "\x08", ttt: "ctrl+h" },
+  "ctrl-v": { vim: "\x16", ttt: "ctrl+v" },
   backspace: { vim: "\x7f", ttt: "backspace" },
 };
 
