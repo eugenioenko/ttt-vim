@@ -29,6 +29,7 @@ const FIXTURE =
 
 // Each case: a label and the token stream (arrays flatten together).
 const CASES = [
+  { name: "visual delete through the last character keeps the newline", tokens: chars("vjg_d") },
   { name: "missing outer pair leaves text intact", tokens: chars("jd2a(") },
   { name: "failed upward delete", tokens: chars("dk") },
   { name: "change at the end of a word", tokens: [...chars("ecwQ"), ESC] },
