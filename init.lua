@@ -5181,7 +5181,7 @@ render_status()
 -- raises a Lua error, so each call is pcall'd. vim.enabled=false starts with Vim
 -- mode off (re-enable from the command palette); vim.clipboard=true mirrors the
 -- unnamed register to the system clipboard on every yank/delete.
-ttt.set_timeout(0, function()
+ttt.set_timeout(10, function()
 	local function get_setting(key, default)
 		local ok, mod = pcall(require, "ttt.settings")
 		if not ok or type(mod) ~= "table" or type(mod.get) ~= "function" then
