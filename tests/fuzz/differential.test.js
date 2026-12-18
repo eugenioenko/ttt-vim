@@ -61,6 +61,7 @@ const CASES = [
   { name: "delete then undo (dwu)", tokens: [...chars("dw"), ..."u"] },
   { name: "delete, undo, redo (dwu<C-r>)", tokens: [...chars("dw"), "u", "ctrl-r"] },
   { name: "paragraph motion delete (d})", tokens: chars("d}") },
+  { name: "delete around parens from before it (jda()", tokens: chars("jda(") },
 ];
 
 // Genuine ttt-vim divergences surfaced during bring-up (see FINDINGS.md). These
@@ -71,9 +72,6 @@ const KNOWN_DIVERGENCES = [
   // ttt's buffer always carries a trailing empty line; G lands on it instead of
   // the last content line, so Gdd deletes the phantom and the last line survives.
   { name: "goto end then dd (Gdd) — phantom last line", tokens: chars("Gdd") },
-  // Vim's block text objects search forward on the line when the cursor is before
-  // the block; ttt-vim requires the cursor inside it, so this is a no-op there.
-  { name: "delete around parens from before it (jda() — no forward scan", tokens: chars("jda(") },
 ];
 
 describe("differential: fixed sequences (Phase 1 parity)", () => {

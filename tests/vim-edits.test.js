@@ -1,8 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import * as tui from "./tui.js";
 import { createTempDir, createTempFile, cleanupDir } from "./helpers.js";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
 import { VIM_PLUGIN } from "./env.js";
 
 // Exercise the real shipped plugin, not an inline copy.
@@ -160,6 +158,43 @@ describe("vim edits: deleting characters", () => {
     expect(s).toMatch(/1\s+alpha\s*│/);
     expect(s).toMatch(/2\s+count 41 and 007/);
   });
+
+  it("collapses two lines with 2D at column 1 (fuzzer B5)", () => {
+    // 2D at line start consumes the end line's newline too, so no empty line
+    // is left where the cursor was. Verified against Vim: same layout.
+    const s = screenAfter(["2D"]);
+    expect(s).toMatch(/1\s+count 41 and 007/);
+    expect(s).toMatch(/2\s+temp -5 degrees/);
+    expect(s).toMatch(/3\s+last line/);
+  });
+
+  it("collapses three lines with 3D", () => {
+    const s = screenAfter(["3D"]);
+    expect(s).toMatch(/1\s+temp -5 degrees/);
+    expect(s).toMatch(/2\s+last line/);
+    expect(s).not.toContain("alpha beta gamma");
+    expect(s).not.toContain("indented two");
+  });
+
+  it("d2$ collapses the same two lines as 2D", () => {
+    const s = screenAfter(["d", "2", "$"]);
+    expect(s).toMatch(/1\s+count 41 and 007/);
+    expect(s).toMatch(/2\s+temp -5 degrees/);
+  });
+
+  it("3d2$ deletes the whole buffer, leaving one empty line", () => {
+    // Counts multiply: 3 x 2$ lands past the last line; Vim empties the file.
+    const s = screenAfter(["3", "d", "2", "$"]);
+    expect(s).not.toContain("alpha beta gamma");
+    expect(s).not.toContain("last line");
+    expect(pos(s)).toBe("1:1");
+  });
+
+  it("9D deletes the whole buffer, leaving one empty line", () => {
+    const s = screenAfter(["9D"]);
+    expect(s).not.toContain("alpha beta gamma");
+    expect(pos(s)).toBe("1:1");
+  });
 });
 
 describe("vim edits: change and replace", () => {
@@ -289,12 +324,70 @@ describe("vim edits: undo and redo", () => {
     // Three separate single-char deletes, then one 3u puts them all back.
     expect(screenAfter(["x", "x", "x", "3u"])).toContain("alpha beta gamma");
   });
+
+  it("restores the press position after u and Ctrl-R (fuzzer B6)", () => {
+    // d w: change starts at the press position; u and Ctrl-R both land there.
+    expect(posAfter(["d", "w", "u"])).toBe("1:1");
+    expect(posAfter(["d", "w", "u", "<ctrl+r>"])).toBe("1:1");
+    // The undo step is independent of where the cursor moved afterwards.
+    expect(posAfter(["d", "w", "j", "u"])).toBe("1:1");
+    // Charwise: undo returns to the original column.
+    expect(posAfter(["5l", "x", "u"])).toBe("1:6");
+    expect(posAfter(["5l", "x", "u", "<ctrl+r>"])).toBe("1:6");
+    // A delete at the last column: undo lands unclamped, redo clamps.
+    expect(posAfter(["$", "x", "u"])).toBe("1:16");
+    expect(posAfter(["$", "x", "u", "<ctrl+r>"])).toBe("1:15");
+    // A count on u steps once per group.
+    expect(posAfter(["x", "x", "2u"])).toBe("1:1");
+    // u with nothing to undo is a no-op.
+    expect(posAfter(["u"])).toBe("1:1");
+  });
+
+  it("restores the range start after charwise d$ undo and redo", () => {
+    // 2ld$: the range starts at the press column; undo lands there, redo
+    // clamps to the shrunken line.
+    expect(posAfter(["2l", "d", "$", "u"])).toBe("1:3");
+    expect(posAfter(["2l", "d", "$", "u", "<ctrl+r>"])).toBe("1:2");
+    // d0 from mid-line: Vim parks undo/redo at the range start, column 1.
+    expect(posAfter(["4l", "d", "0", "u"])).toBe("1:1");
+    expect(posAfter(["4l", "d", "0", "u", "<ctrl+r>"])).toBe("1:1");
+  });
+
+  it("restores the insert-session start position after u and Ctrl-R", () => {
+    expect(posAfter(["o", "NEW LINE", "<escape>", "u"])).toBe("1:1");
+    // A: insert started at line end + 1; undo clamps to the 16-char line,
+    // redo restores the unclamped column.
+    expect(posAfter(["A", "X", "<escape>", "u"])).toBe("1:16");
+    expect(posAfter(["A", "X", "<escape>", "u", "<ctrl+r>"])).toBe("1:17");
+  });
+
+  it("restores linewise delete positions like Vim", () => {
+    // Doubled dd: first non-blank of the start line, except a press at column 1.
+    expect(posAfter(["j", "d", "d", "u"])).toBe("2:1");
+    expect(posAfter(["j", "d", "d", "u", "<ctrl+r>"])).toBe("2:1");
+    expect(posAfter(["2l", "j", "d", "d", "u"])).toBe("2:3");
+    // Motion form: start line, press column.
+    expect(posAfter(["2l", "d", "2j", "u"])).toBe("1:3");
+    expect(posAfter(["3gg", "d", "k", "u"])).toBe("2:1");
+    // S behaves like the doubled forms.
+    expect(posAfter(["j", "S", "X", "<escape>", "u"])).toBe("2:1");
+    expect(posAfter(["j", "5l", "S", "X", "<escape>", "u"])).toBe("2:3");
+  });
 });
 
 describe("vim edits: indenting", () => {
   it("indents and dedents with >> and <<", () => {
     expect(screenAfter([">>"])).toMatch(/1\s+ {4}alpha beta gamma/);
-    expect(screenAfter([">>", "<<"])).toMatch(/1\s+alpha beta gamma/);
+    // "<<" starts with "<" so send() would treat it as a bracketed key name;
+    // press the key directly instead.
+    startVim();
+    tui.type(">>");
+    tui.press("<");
+    tui.press("<");
+    tui.waitStable();
+    const s = tui.snapshot();
+    const { snapshots } = tui.run();
+    expect(snapshots[s]).toMatch(/1\s+alpha beta gamma/);
   });
 
   it("indents a counted run of lines", () => {
