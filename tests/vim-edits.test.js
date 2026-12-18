@@ -160,6 +160,43 @@ describe("vim edits: deleting characters", () => {
     expect(s).toMatch(/1\s+alpha\s*│/);
     expect(s).toMatch(/2\s+count 41 and 007/);
   });
+
+  it("collapses two lines with 2D at column 1 (fuzzer B5)", () => {
+    // 2D at line start consumes the end line's newline too, so no empty line
+    // is left where the cursor was. Verified against Vim: same layout.
+    const s = screenAfter(["2D"]);
+    expect(s).toMatch(/1\s+count 41 and 007/);
+    expect(s).toMatch(/2\s+temp -5 degrees/);
+    expect(s).toMatch(/3\s+last line/);
+  });
+
+  it("collapses three lines with 3D", () => {
+    const s = screenAfter(["3D"]);
+    expect(s).toMatch(/1\s+temp -5 degrees/);
+    expect(s).toMatch(/2\s+last line/);
+    expect(s).not.toContain("alpha beta gamma");
+    expect(s).not.toContain("indented two");
+  });
+
+  it("d2$ collapses the same two lines as 2D", () => {
+    const s = screenAfter(["d", "2", "$"]);
+    expect(s).toMatch(/1\s+count 41 and 007/);
+    expect(s).toMatch(/2\s+temp -5 degrees/);
+  });
+
+  it("3d2$ deletes the whole buffer, leaving one empty line", () => {
+    // Counts multiply: 3 x 2$ lands past the last line; Vim empties the file.
+    const s = screenAfter(["3", "d", "2", "$"]);
+    expect(s).not.toContain("alpha beta gamma");
+    expect(s).not.toContain("last line");
+    expect(pos(s)).toBe("1:1");
+  });
+
+  it("9D deletes the whole buffer, leaving one empty line", () => {
+    const s = screenAfter(["9D"]);
+    expect(s).not.toContain("alpha beta gamma");
+    expect(pos(s)).toBe("1:1");
+  });
 });
 
 describe("vim edits: change and replace", () => {

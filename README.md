@@ -79,7 +79,8 @@ FUZZ_START=1 FUZZ_COUNT=500 npm run fuzz
 FUZZ_SEED=1337 npm run fuzz        # one seed, verbose (prints tokens + diff)
 ```
 
-Requires `vim` on `PATH` (the oracle). Divergences are written as reproducible
+The oracle runs `vim` in a pseudo-terminal and needs Bash and util-linux
+`script` on `PATH`. Divergences are written as reproducible
 JSON reports under `tests/fuzz/reports/` (git-ignored) — each carries the seed,
 token stream, both outputs, and a diff, so a failure reproduces from its seed
 alone. The fuzzer is on-demand and not part of `npm test`; the deterministic

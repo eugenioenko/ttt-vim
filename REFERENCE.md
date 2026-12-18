@@ -140,6 +140,11 @@ linewise when it started at or before the first non-blank), which is what makes
 `w` motion whose last word ends a line stops there instead of eating the
 newline.
 
+A failed motion cancels its operator. For example, `dk` on the first line
+leaves the text intact. At the last character of a word, `cw` changes only
+that character. The `_` motion targets the first nonblank character of the
+current line or the last of `{count}` lines, so `d2_` deletes two lines.
+
 ### Text objects
 
 Only valid after an operator.
@@ -156,6 +161,9 @@ Only valid after an operator.
 | `it` `at` | HTML/XML tag body, or the tag including its delimiters |
 | `ip` `ap` | Paragraph (linewise) |
 | `is` `as` | Sentence |
+
+Counted word objects can cross line breaks. If the cursor is before a
+bracketed expression on the same line, `di(` and `da(` can target it.
 
 Bracket objects nest and span lines, and take a count (`d2i(` reaches the
 enclosing pair). An inner block whose open brace ends a line and whose close

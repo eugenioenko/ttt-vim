@@ -35,8 +35,7 @@ Five components:
 2. **ttt runner** — translates tokens to `--exec` steps (`type` for literal
    runs, `key` for named/modified keys), reusing `tests/env.js` + the
    `tui.js`-style harness. Ends by forcing normal mode and `:w`.
-3. **vim runner** — writes the tokens to a keystroke file and replays them with
-   `vim -u NONE -N -i NONE -s <keyfile> <input>` under a fixed option set.
+3. **vim runner** — sends the tokens to interactive Vim in a pseudo-terminal.
 4. **Comparator** — normalizes both output files (trailing newline, see below)
    and byte-compares.
 5. **Reporter** — on divergence, prints `{ seed, tokens, out_ttt, out_vim,
@@ -46,18 +45,10 @@ Five components:
 
 ### Real Vim (oracle)
 
-```sh
-vim -u NONE -N -i NONE -n -s keys.vim input.txt
-```
-
-- `-u NONE` no vimrc, `-N` nocompatible, `-i NONE` no viminfo, `-n` no swap.
-- `-s keys.vim` replays the file **as literal keystrokes** through every mode —
-  this is why it beats `:normal` (which can't do insert-mode, multi-key waits,
-  or ex commands cleanly).
-- The keystroke file must end with a return-to-normal-and-save tail, e.g.
-  `<Esc><Esc>:wq!<CR>` (encode `<Esc>` as byte `0x1b`, `<CR>` as `0x0d`).
-- Force option parity up front, either via `--cmd 'set ...'` flags or by
-  prepending `:set ...<CR>` to the key file (before the fuzzed body).
+The runner uses util-linux `script` to run `vim -u NONE -N -i NONE -n` in
+a pseudo-terminal. This keeps consecutive edits in separate undo groups.
+It sets the editing options and starting position, sends the keys, then
+returns to normal mode and saves with `<Esc><Esc>:wq!<CR>`.
 
 ### ttt-vim
 
@@ -158,7 +149,7 @@ tests/fuzz/
   DESIGN.md            (this file)
   alphabet.js          supported, deterministic token set + weights
   generator.js         seeded RNG → token[]
-  vim-oracle.js        tokens → keyfile, run vim, read output
+  vim-oracle.js        tokens → interactive Vim, read output
   ttt-runner.js        tokens → --exec steps, run ttt, read output
   normalize.js         eol / end-state normalization + byte compare
   differential.test.js vitest: for seed in batch → generate → run both → compare

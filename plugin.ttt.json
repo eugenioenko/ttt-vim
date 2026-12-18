@@ -2,7 +2,7 @@
   "name": "vim",
   "displayName": "Vim Mode",
   "description": "Vim compatibility layer: modal editing, motions, operators, text objects, registers, marks and macros.",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "author": "ttt",
   "entry": "init.lua",
   "api": 2,

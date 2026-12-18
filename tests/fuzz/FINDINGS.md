@@ -41,20 +41,8 @@ identical, off-by-one only at EOF) is guarded by a case in `differential.test.js
 
 ### F2 — block text objects don't scan forward on the line
 
-**Class:** missing feature.
-
-Vim's `i(` / `a(` (and `ib`/`iB` friends) search forward on the current line for
-the block when the cursor is before it; ttt-vim only acts when the cursor is
-already inside the block.
-
-```
-line:   foo(bar, baz) qux   (cursor at column 0, on 'f')
-da(  →  vim: foo qux         ttt: foo(bar, baz) qux   (no-op)
-```
-
-Bracket text objects (`i( a( i[ a[ i{ a{`) are excluded from the v1 alphabet;
-word and quote objects (`iw aw i" a"`) do not have this gap. Guarded by a case
-in `differential.test.js`.
+Fixed. Bracket objects scan forward on the cursor line for the first pair.
+The differential tests also cover a missing outer pair.
 
 ## Batch findings (120-seed run)
 
@@ -92,21 +80,11 @@ Minimal repro: `["$","d","l"]`.
 
 ### B4 — `dk`/`ck` at top line operates instead of aborting
 
-**Class:** ttt-vim bug.
-
-At line 1, `dk` should be a no-op (the `k` motion fails — there's no line
-above). ttt-vim performs a linewise delete of the current line instead.
-
-Minimal repro: `["d","k"]` on a file with cursor on line 1.
+Fixed. An upward motion that cannot move cancels the operator.
 
 ### B5 — `{count}D`/`d{count}$` leaves spurious empty line
 
-**Class:** ttt-vim bug.
-
-`2D` (or `d2$`) should delete from the cursor to end of the next line,
-collapsing the two lines. ttt-vim leaves an empty line behind.
-
-Minimal repro: `["2","D"]` on a multi-line file.
+Fixed. A counted delete starting in column one removes the full lines.
 
 ### B6 — post-`u` cursor positioned one column too far right
 
