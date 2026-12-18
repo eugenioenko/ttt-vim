@@ -13,6 +13,12 @@
 -- Phase 6: search, the ex command line, substitution, editor integration.
 
 local ttt = require("ttt")
+-- API 2 also shipped in ttt 1.x, where split edits can target the wrong file.
+-- Development builds and --plugin may report "dev" or an empty version.
+if not ttt.version or ttt.version():match("^v?[01]%.") then
+	error("Vim Mode requires ttt 2.0.0 or newer to edit the focused split safely")
+end
+
 local events = require("ttt.events")
 local raw_editor = require("ttt.editor")
 
@@ -5181,7 +5187,7 @@ render_status()
 -- raises a Lua error, so each call is pcall'd. vim.enabled=false starts with Vim
 -- mode off (re-enable from the command palette); vim.clipboard=true mirrors the
 -- unnamed register to the system clipboard on every yank/delete.
-ttt.set_timeout(0, function()
+ttt.set_timeout(10, function()
 	local function get_setting(key, default)
 		local ok, mod = pcall(require, "ttt.settings")
 		if not ok or type(mod) ~= "table" or type(mod.get) ~= "function" then

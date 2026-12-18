@@ -174,6 +174,30 @@ describe("vim operators: doubled linewise forms", () => {
     expect(line(screenAfter(["dd"], LINES), 1)).toBe("L2");
   });
 
+  it("dd edits only the focused file after Open to the Side and switching back", () => {
+    startVim("left first\nleft second\n", "left.txt");
+    createTempFile(dir, "right.txt", "right first\nright second\nright third\n");
+
+    tui.exec("Split: Open to the Side");
+    send([":e right.txt", "<enter>", "jdd"]);
+    const right = tui.snapshot();
+    tui.exec("Split: Focus Left");
+    send(["dd"]);
+    const left = tui.snapshot();
+    const { snapshots } = tui.run();
+
+    expect(snapshots[right]).toContain("left first");
+    expect(snapshots[right]).toContain("left second");
+    expect(snapshots[right]).toContain("right first");
+    expect(snapshots[right]).not.toContain("right second");
+    expect(snapshots[right]).toContain("right third");
+
+    expect(snapshots[left]).not.toContain("left first");
+    expect(snapshots[left]).toContain("left second");
+    expect(snapshots[left]).toContain("right first");
+    expect(snapshots[left]).toContain("right third");
+  });
+
   it("2dd and d2d delete two lines", () => {
     expect(line(screenAfter(["2dd"], LINES), 1)).toBe("L3");
     expect(line(screenAfter(["d2d"], LINES), 1)).toBe("L3");

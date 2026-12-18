@@ -7,12 +7,9 @@ editor, implemented as a single Lua plugin. Modal editing, the operator × motio
 
 Originally built in [ttt#386](https://github.com/eugenioenko/ttt/issues/386).
 
-> **Requires ttt 1.1.0 or newer.** The plugin depends on core additions in 1.1.0
-> — the key interceptor's precedence over Escape (needed to leave insert mode)
-> and the `ttt.command_line` API (needed for `:` and `/`). On older builds Esc
-> will not return you to normal mode and the command line will not open. The
-> manifest declares `api: 2`, so an older editor refuses to load it rather than
-> running it half-broken.
+> **Requires ttt 2.0.0 or newer.** Earlier releases with split editors can
+> apply Vim commands such as `dd` to the left file while the right pane has
+> focus. [ttt 2.0.0 fixed how plugins select the active editor](https://github.com/eugenioenko/ttt/pull/1840).
 
 See [REFERENCE.md](REFERENCE.md) for the full list of supported keys, the
 substitution regex subset, design notes, and known gaps.

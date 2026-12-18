@@ -34,7 +34,7 @@ function startVim(content = FIXTURE, name = "test.txt") {
 // Drive a keystroke script. "<name>" is a key press, everything else is typed.
 function send(keys) {
   for (const k of keys) {
-    if (k.startsWith("<")) {
+    if (k.startsWith("<") && k.endsWith(">")) {
       tui.press(k.slice(1, -1));
     } else {
       tui.type(k);
