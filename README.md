@@ -7,9 +7,11 @@ editor, implemented as a single Lua plugin. Modal editing, the operator × motio
 
 Originally built in [ttt#386](https://github.com/eugenioenko/ttt/issues/386).
 
-> **Requires ttt 2.0.0 or newer.** Earlier releases with split editors can
-> apply Vim commands such as `dd` to the left file while the right pane has
-> focus. [ttt 2.0.0 fixed how plugins select the active editor](https://github.com/eugenioenko/ttt/pull/1840).
+> **Requires ttt 1.14.0 or newer.** For split editors, use ttt 2.0.0 or a
+> build containing [the focused editor fix](https://github.com/eugenioenko/ttt/pull/1840).
+> Go builds of that code may report a version starting with `v1.14.1-0.`.
+> On the original 1.14.0 release, keep files in one pane to prevent commands
+> such as `dd` from editing the wrong file.
 
 See [REFERENCE.md](REFERENCE.md) for the full list of supported keys, the
 substitution regex subset, design notes, and known gaps.

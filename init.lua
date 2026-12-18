@@ -13,10 +13,14 @@
 -- Phase 6: search, the ex command line, substitution, editor integration.
 
 local ttt = require("ttt")
--- API 2 also shipped in ttt 1.x, where split edits can target the wrong file.
--- Development builds and --plugin may report "dev" or an empty version.
-if not ttt.version or ttt.version():match("^v?[01]%.") then
-	error("Vim Mode requires ttt 2.0.0 or newer to edit the focused split safely")
+-- Go installs of the v2.0.0 commit can report a v1.14.1 pseudo-version.
+-- Development builds and --plugin can report "dev" or an empty string.
+do
+	local version = ttt.version and ttt.version() or "0.0"
+	local major, minor = version:match("^v?(%d+)%.(%d+)")
+	if major and (tonumber(major) < 1 or (major == "1" and tonumber(minor) < 14)) then
+		error("Vim Mode requires ttt 1.14.0 or newer")
+	end
 end
 
 local events = require("ttt.events")

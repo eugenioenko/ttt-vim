@@ -3,8 +3,8 @@
 A Vim compatibility layer for ttt, implemented entirely as a Lua plugin.
 Tracks [issue #386](https://github.com/eugenioenko/ttt/issues/386).
 
-> **Requires ttt 2.0.0 or newer** so Vim commands follow the focused editor
-> when you open files side by side.
+> **Requires ttt 1.14.0 or newer.** See the [split editor compatibility
+> note](README.md#ttt-vim) before using side-by-side panes on 1.14.
 
 ## Status
 
