@@ -4,7 +4,7 @@
 //   - a printable ASCII char (0x20–0x7e): its own key — "h", "d", "2", "$", '"'
 //   - a named key from NAMED below: "escape", "enter", "ctrl-r"
 //
-// The Vim side wants raw bytes (fed through `vim -s`); the ttt side wants
+// The Vim side wants raw bytes (sent through a PTY); the ttt side wants
 // `--exec` steps, where runs of printables coalesce into one `type`.
 
 // Named tokens and how each side encodes them.
@@ -12,6 +12,10 @@ const NAMED = {
   escape: { vim: "\x1b", ttt: "escape" },
   enter: { vim: "\r", ttt: "enter" },
   "ctrl-r": { vim: "\x12", ttt: "ctrl+r" },
+  "ctrl-w": { vim: "\x17", ttt: "ctrl+w" },
+  "ctrl-u": { vim: "\x15", ttt: "ctrl+u" },
+  "ctrl-h": { vim: "\x08", ttt: "ctrl+h" },
+  backspace: { vim: "\x7f", ttt: "backspace" },
 };
 
 export function isNamed(tok) {
@@ -49,7 +53,16 @@ export function tokensToTttSteps(tokens) {
   let run = "";
   const flush = () => {
     if (run) {
-      steps.push(`type ${run}`);
+      // --exec trims each step; preserve spaces at either edge explicitly.
+      let first = 0;
+      while (first < run.length && run[first] === " ") {
+        steps.push("key space");
+        first++;
+      }
+      let last = run.length;
+      while (last > first && run[last - 1] === " ") last--;
+      if (last > first) steps.push(`type ${run.slice(first, last)}`);
+      for (let i = last; i < run.length; i++) steps.push("key space");
       run = "";
     }
   };

@@ -65,6 +65,19 @@ Every motion below accepts a `{count}` prefix (`3j`, `5w`, `2fx`, `10G`).
 | `Esc`, `Ctrl-[` | Return to normal mode (cursor steps one column left and clamps onto a character) |
 | — | Printable keys in normal mode are swallowed, never typed |
 
+### Insert-mode shortcuts
+
+| Key | Action |
+|---|---|
+| `Ctrl-W` | Delete the preceding word without closing the tab |
+| `Ctrl-U` | Delete back to the start of the insertion, or to the line start if nothing was typed |
+| `Ctrl-H` | Backspace, joining lines at column one |
+| `Ctrl-R {register}` | Insert register text at the cursor. Press `Esc` instead of a register to cancel. |
+
+`Ctrl-R` also accepts `%` for the file path, `/` for the search pattern, `:` for
+the last Ex command and `.` for the last inserted text. Clipboard registers
+use ttt's paste command, which creates its own undo step.
+
 ### Edits
 
 | Key | Action |
@@ -410,14 +423,9 @@ deliberately absent** rather than approximated:
 - **`zo` / `zc` are not implemented.** Core registers `fold.toggle`,
   `fold.expandAll` and `fold.collapseAll`, but no open-only or close-only
   command, and mapping both `zo` and `zc` onto a toggle would be wrong.
-- **`Ctrl-W` splits are not implemented.** ttt has no editor split or window
-  model; `ContentSplit` is a fixed editor/bottom-panel layout. Only the two
-  focus-cycling commands have a genuine analogue, so only `Ctrl-W w` and
-  `Ctrl-W W` are bound.
+- The normal-mode `Ctrl-W` prefix supports `w` and `W` to cycle focus.
 
-**`Ctrl-W` is a prefix in normal mode**, which overrides core's `tab.close`
-binding — the same trade as `Ctrl-V`, `Ctrl-D` and the rest. Close-tab stays
-reachable from the tab bar, the File menu and the command palette.
+Use the tab bar, File menu or command palette to close a tab while Vim mode is active.
 
 ### Known gaps in Phase 6
 

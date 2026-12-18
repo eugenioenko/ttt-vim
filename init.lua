@@ -966,6 +966,9 @@ local function begin_insert(ctx)
 	set_mode("insert")
 	if ctx then
 		ctx.keys = {}
+		ctx.actions = {}
+		local cur = editor.cursor()
+		ctx.start_line, ctx.start_col = cur.line, cur.col
 		ctx.count = ctx.count or 1
 		state.insert_ctx = ctx
 	end
@@ -990,13 +993,24 @@ local function leave_insert()
 
 	if ctx then
 		local text = insert_text_of(ctx)
-		if text and text ~= "" and ctx.count > 1 then
+		if not ctx.dirty and ctx.use_actions and ctx.count > 1 then
+			for _ = 2, ctx.count do
+				if ctx.tok == "o" or ctx.tok == "O" then
+					local c = editor.cursor()
+					local l, col = insert_and_advance(c.line, line_len(c.line) + 1, "\n")
+					editor.set_cursor(l, col)
+				end
+				state.replay_insert_actions(ctx.actions)
+			end
+		elseif text and text ~= "" and ctx.count > 1 then
 			repeat_insert(ctx, text)
 		end
 		if ctx.change then
 			ctx.change.text = text
+			ctx.change.actions = not ctx.dirty and ctx.use_actions and ctx.actions or nil
 			record_change(text and ctx.change or nil)
 		end
+		if text and not state.replaying then state.last_insert_text = text end
 	end
 
 	local cur = editor.cursor()
@@ -3448,13 +3462,22 @@ end
 
 -- Finish an insert session that a replay opened: the recorded text has to be
 -- typed by hand, because there is no editor to type it.
-local function replay_insert(tok, text, count)
+local function replay_insert(tok, text, count, actions)
 	local ctx = state.insert_ctx
 	if ctx then
 		-- The repetition is done here, so leave_insert() must not do it again.
 		ctx.count = 1
 	end
-	if text and text ~= "" then
+	if actions then
+		for i = 1, math.max(1, count or 1) do
+			if (tok == "o" or tok == "O") and i > 1 then
+				local cur = editor.cursor()
+				local l, c = insert_and_advance(cur.line, line_len(cur.line) + 1, "\n")
+				editor.set_cursor(l, c)
+			end
+			state.replay_insert_actions(actions)
+		end
+	elseif text and text ~= "" then
 		local cur = editor.cursor()
 		local l, c = cur.line, cur.col
 		local open_line = (tok == "o" or tok == "O")
@@ -3916,6 +3939,7 @@ do
 	local search = { pat = nil, compiled = nil, dir = 1 }
 
 	local function set_search(pat, compiled, dir)
+		state.last_search_pattern = pat
 		search.pat = pat
 		search.compiled = compiled
 		search.dir = dir
@@ -4541,7 +4565,10 @@ do
 	local function open_ex()
 		ttt.command_line.show({
 			prefix = ":",
-			on_submit = run_ex,
+			on_submit = function(text)
+				run_ex(text)
+				state.last_ex = text
+			end,
 		})
 	end
 
@@ -4636,7 +4663,7 @@ local function run_operator_payload(p, count)
 		clear_operator()
 	end
 	if p.op == "c" and state.mode == "insert" then
-		replay_insert("c", p.text, 1)
+		replay_insert("c", p.text, 1, p.actions)
 	end
 	state.register = nil
 end
@@ -4665,7 +4692,7 @@ local function run_change(p, count)
 			local fn = EDITS[p.tok]
 			if fn then
 				fn(n, true)
-				replay_insert(p.tok, p.text, REPEAT_TEXT[p.tok] and n or 1)
+				replay_insert(p.tok, p.text, REPEAT_TEXT[p.tok] and n or 1, p.actions)
 			end
 		elseif p.kind == "operator" then
 			run_operator_payload(p, count)
@@ -4749,6 +4776,9 @@ end
 -- ---------------------------------------------------------------------------
 
 local function handle_insert(tok)
+	if state.insert_control(tok) then
+		return true
+	end
 	if ESCAPE_TOKENS[tok] then
 		leave_insert()
 		return true
@@ -5147,6 +5177,177 @@ G_MOTIONS["v"] = function()
 	reselect_visual()
 end
 
+-- Insert controls live in a separate scope to stay below Lua 5.1's local cap.
+do
+	local function log_action(action)
+		local ctx = state.insert_ctx
+		if ctx then
+			ctx.logged = true
+			if not state.insert_action_replay then
+				ctx.use_actions = true
+				ctx.actions[#ctx.actions + 1] = action
+			end
+		end
+	end
+
+	local function insert_literal(text)
+		local cur = editor.cursor()
+		local l, c = insert_and_advance(cur.line, cur.col, text)
+		editor.set_cursor(l, c)
+	end
+
+	local function erase(tok)
+		local cur = editor.cursor()
+		local r = line_runes(cur.line)
+		local col = cur.col
+		if col == 1 then
+			if cur.line > 1 then
+				local c = line_len(cur.line - 1) + 1
+				editor.replace(cur.line - 1, c, cur.line, 1, "")
+				editor.set_cursor(cur.line - 1, c)
+				return 1
+			end
+			return 0
+		end
+		local first = col - 1
+		if tok == "ctrl-w" then
+			while first > 0 and is_blank(r[first]) do first = first - 1 end
+			if first > 0 then
+				local class = class_of(r[first], false)
+				while first > 0 and class_of(r[first], false) == class do first = first - 1 end
+			end
+			first = first + 1
+			local ctx = state.insert_ctx
+			if ctx and ctx.start_line == cur.line and ctx.start_col < col then
+				first = math.max(first, ctx.start_col)
+			end
+		elseif tok == "ctrl-u" then
+			local ctx = state.insert_ctx
+			first = ctx and ctx.start_line == cur.line and ctx.start_col < col and ctx.start_col or 1
+		else
+			-- Match expandtab/softtabstop=4 backspace in leading spaces.
+			local leading = true
+			for i = 1, col - 1 do
+				if r[i] ~= " " and r[i] ~= "\t" then leading = false; break end
+			end
+			if leading and r[first] == " " then
+				first = math.floor((col - 2) / SHIFTWIDTH) * SHIFTWIDTH + 1
+			end
+		end
+		editor.replace(cur.line, first, cur.line, col, "")
+		editor.set_cursor(cur.line, first)
+		return col - first
+	end
+
+	local function each_insert_cursor(fn)
+		if not state.block_insert then fn(); return end
+		local positions = editor.get_cursors()
+		local primary = editor.cursor()
+		for _, p in ipairs(positions) do
+			p.primary = p.line == primary.line and p.col == primary.col
+		end
+		table.sort(positions, function(a, b)
+			return a.line > b.line or (a.line == b.line and a.col > b.col)
+		end)
+		editor.clear_cursors()
+		for _, p in ipairs(positions) do
+			editor.set_cursor(p.line, p.col)
+			local old_line, old_count = p.line, line_count()
+			fn()
+			local cur = editor.cursor()
+			p.line, p.col = cur.line, cur.col
+			local delta = line_count() - old_count
+			if delta ~= 0 then
+				for _, other in ipairs(positions) do
+					if other ~= p and other.line > old_line then other.line = other.line + delta end
+				end
+			end
+		end
+		for _, p in ipairs(positions) do
+			if p.primary then editor.set_cursor(p.line, p.col); break end
+		end
+		for _, p in ipairs(positions) do
+			if not p.primary then editor.add_cursor(p.line, p.col) end
+		end
+	end
+	state.insert_literal = function(text)
+		each_insert_cursor(function() insert_literal(text) end)
+	end
+
+	state.insert_control = function(tok)
+		local ctx = state.insert_ctx
+		if state.insert_register then
+			state.insert_register = nil
+			if ctx then ctx.logged = true end
+			if ESCAPE_TOKENS[tok] then return true end
+			local reg = get_register(tok)
+			local text
+			if tok == "%" then text = editor.file_path()
+			elseif tok == ":" then text = state.last_ex
+			elseif tok == "/" then text = state.last_search_pattern
+			elseif tok == "." then text = state.last_insert_text
+			elseif tok == "_" then text = "" end
+			if text then reg = { text = text } end
+			if CLIPBOARD_REGISTERS[tok] then
+				-- Core owns clipboard text and its transaction. Close our group
+				-- first, then resume the insert group.
+				editor.end_undo_group()
+				ttt.exec_command("editor.paste")
+				editor.begin_undo_group()
+				if ctx then ctx.dirty = true end
+			elseif reg and reg.text ~= "" then
+				log_action({ text = reg.text })
+				state.insert_literal(reg.text)
+				if ctx then
+					for _, ch in ipairs(runes_of(reg.text)) do
+						ctx.keys[#ctx.keys + 1] = ch
+					end
+				end
+			elseif not reg then
+				ttt.notify("E353: Nothing in register " .. tok, "error")
+			end
+			return true
+		end
+		if tok == "ctrl-r" then
+			state.insert_register = true
+			if ctx then ctx.logged = true end
+			return true
+		end
+		if tok == "ctrl-w" or tok == "ctrl-u" or tok == "ctrl-h"
+			or tok == "backspace" or tok == "backspace2" then
+			-- Let ttt handle physical Backspace. A replay has no native key event.
+			if not state.insert_action_replay and (tok == "backspace" or tok == "backspace2") then return false end
+			log_action(tok)
+			local removed = 0
+			each_insert_cursor(function() removed = erase(tok) end)
+			if ctx and not state.insert_action_replay then
+				for _ = 1, math.min(removed, #ctx.keys) do table.remove(ctx.keys) end
+			end
+			return true
+		end
+		return false
+	end
+
+	state.replay_insert_actions = function(actions)
+		state.insert_action_replay = true
+		local ctx = state.insert_ctx
+		if ctx then
+			local c = editor.cursor()
+			ctx.start_line, ctx.start_col = c.line, c.col
+		end
+		for _, action in ipairs(actions) do
+			if type(action) == "table" then
+				state.insert_literal(action.text)
+			elseif not state.insert_control(action) then
+				local text = token_text(action)
+				if text then state.insert_literal(text) end
+			end
+		end
+		state.insert_action_replay = false
+	end
+
+end
+
 HANDLERS = {
 	normal = handle_normal,
 	insert = handle_insert,
@@ -5173,6 +5374,7 @@ dispatch = function(tok)
 	end
 
 	local ctx = state.insert_ctx
+	if ctx then ctx.logged = false end
 	local typing = (state.mode == "insert" or state.mode == "replace")
 	-- Sampled before the handler runs: the `a` of `qa` starts the recording and
 	-- must not become the macro's first key.
@@ -5185,16 +5387,15 @@ dispatch = function(tok)
 	if not handled and typing and state.macro.playing > 0 then
 		local txt = token_text(tok)
 		if txt then
-			local cur = editor.cursor()
-			local l, c = insert_and_advance(cur.line, cur.col, txt)
-			editor.set_cursor(l, c)
+			state.insert_literal(txt)
 			handled = true
 		end
 	end
 
 	-- Log the typed text for `.` and for `{count}i`. A key that cannot be
 	-- rendered as text makes the session non-repeatable rather than wrong.
-	if ctx and typing and not ESCAPE_TOKENS[tok] then
+	if ctx and typing and not ESCAPE_TOKENS[tok] and not ctx.logged then
+		ctx.actions[#ctx.actions + 1] = tok
 		if tok == "backspace" or tok == "backspace2" then
 			if #ctx.keys > 0 then
 				table.remove(ctx.keys)
@@ -5237,6 +5438,7 @@ end
 
 local function disable()
 	state.enabled = false
+	state.insert_register = nil
 	render_status()
 end
 
