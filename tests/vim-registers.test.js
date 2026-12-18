@@ -168,7 +168,7 @@ describe("vim registers: blockwise", () => {
 
 describe("vim registers: visual mode", () => {
   it("a register prefix works in visual mode", () => {
-    const s = screenAfter(["v", "$", '"ay', "j", '"ap'], WORDS);
+    const s = screenAfter(["v", "g_", '"ay', "j", '"ap'], WORDS);
     expect(line(s, 2)).toBe("salpha beta gammaecond line here");
   });
 

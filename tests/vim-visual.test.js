@@ -126,8 +126,8 @@ describe("vim visual: selection movement", () => {
     expect(line(screenAfter(["v", "2e", "d"], WORDS), 1)).toBe(" gamma");
   });
 
-  it("$ selects to the end of the line inclusively", () => {
-    expect(line(screenAfter(["l", "v", "$", "d"]), 1)).toBe("a");
+  it("$ includes the line break in a characterwise selection", () => {
+    expect(line(screenAfter(["l", "v", "$", "d"]), 1)).toBe("aghijkl");
   });
 
   it("f and t motions extend the selection", () => {
@@ -467,5 +467,12 @@ describe("vim visual: undo atomicity", () => {
   it("a visual p is one undo step", () => {
     const s = screenAfter(["v", "ll", "y", "j", "v", "ll", "p", "u"]);
     expect(lines(s, 2)).toEqual(["abcdef", "ghijkl"]);
+  });
+});
+
+describe("vim visual: stray keys", () => {
+  it("z is ignored in visual mode and does not swallow the next key", () => {
+    const s = screenAfter(["y", "w", "v", "z", "p"], "The quick brown fox");
+    expect(line(s, 1)).toBe("The he quick brown fox");
   });
 });

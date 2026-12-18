@@ -88,14 +88,8 @@ Fixed. A counted delete starting in column one removes the full lines.
 
 ### B6 — post-`u` cursor positioned one column too far right
 
-**Class:** ttt-vim bug.
-
-After undo, ttt-vim places the cursor one column to the right of where Vim
-places it. The buffer content matches, but because subsequent edits start from
-a different position the divergence cascades.
-
-Minimal repro: `["d","w","u"]` — after undo the cursor should return to the
-original position but is off by one.
+Fixed for Vim edits. Cursor positions are recorded per file. The undo
+tests check `dwu`, changes at line boundaries, redo, and switching panes.
 
 ### B7 — reverse-repeat find (`,`) loses inclusivity under an operator
 

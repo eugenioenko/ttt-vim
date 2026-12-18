@@ -99,22 +99,54 @@ local function shift_marks(after, delta, collapse_from, collapse_to, collapse_co
 	end
 end
 
+-- The undo-position bookkeeping lives in state.vimUndo, filled in below once
+-- the line helpers exist; the shim only calls it at runtime.
+
 local editor = setmetatable({
+	begin_undo_group = function(l, c)
+		if (state.undo_depth or 0) > 0 then
+			state.undo_depth = state.undo_depth + 1
+			return
+		end
+		state.undo_depth = 1
+		if l == nil then
+			local cur = raw_editor.cursor()
+			l, c = cur.line, cur.col
+		end
+		state.vimUndo.begin(l, c)
+		return raw_editor.begin_undo_group()
+	end,
 	insert = function(l, c, text)
+		state.vimUndo.edited()
 		state.marks["."] = { line = l, col = c }
 		shift_marks(l, count_newlines(text))
 		return raw_editor.insert(l, c, text)
 	end,
 	replace = function(sl, sc, el, ec, text)
+		state.vimUndo.edited()
 		state.marks["."] = { line = sl, col = sc }
 		shift_marks(el, count_newlines(text) - (el - sl), sl, el, sc)
 		return raw_editor.replace(sl, sc, el, ec, text)
 	end,
 	set_line = function(l, text)
+		state.vimUndo.edited()
 		state.marks["."] = { line = l, col = 1 }
 		return raw_editor.set_line(l, text)
 	end,
 }, { __index = raw_editor })
+
+-- Defined after the constructor: gopher-lua resolves self-references inside a
+-- table literal as nil, so end_undo_group must capture the table by value.
+editor.end_undo_group = function(insert)
+	if (state.undo_depth or 0) > 1 then
+		state.undo_depth = state.undo_depth - 1
+		return
+	end
+	state.undo_depth = 0
+	local cur = editor.cursor()
+	state.vimUndo.end_group(insert, cur.line, cur.col)
+	return raw_editor.end_undo_group()
+end
 
 local MODE_LABELS = {
 	normal = "-- NORMAL --",
@@ -322,6 +354,66 @@ local function first_non_blank(l)
 		end
 	end
 	return 1
+end
+
+-- ttt owns the actual undo stacks. Keep cursor positions separately for
+-- each file, including when two views share one file.
+do
+	local histories, pending = {}, nil
+	state.vimUndo = {}
+
+	local function history()
+		local path = editor.file_path() or ""
+		if not histories[path] then
+			histories[path] = { entries = {}, index = 0 }
+		end
+		return histories[path]
+	end
+
+	function state.vimUndo.begin(line, col)
+		pending = { history = history(), line = line, col = col }
+	end
+
+	function state.vimUndo.edited()
+		if pending then pending.edited = true end
+	end
+
+	local function push(h, line, col, after_line, after_col)
+		while #h.entries > h.index do table.remove(h.entries) end
+		h.index = h.index + 1
+		h.entries[h.index] = { line = line, col = col, after_line = after_line, after_col = after_col }
+	end
+
+	function state.vimUndo.end_group(insert, line, col)
+		local p = pending
+		pending = nil
+		if not p or not p.edited then return end
+		if insert or p.history ~= history() then line, col = p.line, p.col end
+		push(p.history, p.line, p.col, line, col)
+	end
+
+	function state.vimUndo.push(line, col, after_line, after_col)
+		if line ~= after_line or col ~= after_col then
+			push(history(), line, col, after_line, after_col)
+		end
+	end
+
+	function state.vimUndo.step(redo, count)
+		local h = history()
+		for _ = 1, count do
+			-- Edits made outside Vim mode have no recorded cursor position.
+			local entry = h.entries[redo and h.index + 1 or h.index]
+			ttt.exec_command(redo and "editor.redo" or "editor.undo")
+			if entry and redo then
+				h.index = h.index + 1
+				move_to(entry.after_line, entry.after_col)
+			elseif entry then
+				h.index = h.index - 1
+				move_to(entry.line, entry.col)
+			end
+		end
+		clamp_cursor()
+	end
 end
 
 local function last_non_blank(l)
@@ -988,7 +1080,7 @@ local function leave_insert()
 	if state.block_insert then
 		state.block_insert = false
 		editor.clear_cursors()
-		ctx = nil
+		if not (ctx and ctx.change and ctx.change.kind == "visual") then ctx = nil end
 	end
 
 	if ctx then
@@ -1020,7 +1112,7 @@ local function leave_insert()
 		editor.set_cursor(cur.line, cur.col - 1)
 	end
 	clamp_cursor()
-	editor.end_undo_group()
+	editor.end_undo_group(true)
 end
 
 -- ---------------------------------------------------------------------------
@@ -1319,6 +1411,9 @@ local function paste_clipboard(count, after)
 	editor.set_cursor(cur.line, col)
 	for _ = 1, count do
 		ttt.exec_command("editor.paste")
+		local c2 = editor.cursor()
+		state.vimUndo.push(cur.line, col, c2.line, c2.col)
+		cur, col = c2, c2.col
 	end
 	clamp_cursor()
 end
@@ -1634,7 +1729,9 @@ local EDITS = {
 	end,
 	["S"] = function(n)
 		local cur = editor.cursor()
-		editor.begin_undo_group()
+		-- Vim parks the cursor on the first non-blank before `S` runs, and the undo
+		-- header captures that -- except a press at column 1 keeps column 1.
+		editor.begin_undo_group(cur.line, cur.col == 1 and 1 or first_non_blank(cur.line))
 		change_lines(cur.line, cur.line + n - 1, entry_ctx("S", n, 1))
 	end,
 	-- Vim's `Y` is a synonym for `yy`; ttt follows Neovim's default of `y$`,
@@ -1681,18 +1778,11 @@ local EDITS = {
 	end,
 
 	["u"] = function(n)
-		for _ = 1, n do
-			ttt.exec_command("editor.undo")
-		end
-		clamp_cursor()
+		state.vimUndo.step(false, n)
 	end,
 	["ctrl-r"] = function(n)
-		for _ = 1, n do
-			ttt.exec_command("editor.redo")
-		end
-		clamp_cursor()
+		state.vimUndo.step(true, n)
 	end,
-
 	["ctrl-a"] = function(n)
 		bump(n, 1)
 	end,
@@ -1788,7 +1878,7 @@ end
 -- editor.replace. Only `c` leaves the undo group open, because it hands off to
 -- insert mode and leave_insert() closes it -- that is what makes `cwfoo<Esc>`
 -- one undo step.
-local function apply_operator(op, sl, sc, el, ec, linewise, payload)
+local function apply_operator(op, sl, sc, el, ec, linewise, payload, doubled, press_col)
 	local n = line_count()
 	sl = clamp(sl, 1, n)
 	el = clamp(el, 1, n)
@@ -1812,7 +1902,14 @@ local function apply_operator(op, sl, sc, el, ec, linewise, payload)
 		return
 	end
 
-	editor.begin_undo_group()
+	if (op == "d" or op == "c") and not linewise then
+		editor.begin_undo_group(sl, sc)
+	elseif (op == "d" or op == "c") and press_col then
+		local col = doubled and press_col ~= 1 and first_non_blank(sl) or press_col
+		editor.begin_undo_group(sl, col)
+	else
+		editor.begin_undo_group()
+	end
 
 	if op == "d" then
 		if linewise then
@@ -2537,10 +2634,11 @@ local function run_linewise_operator()
 	local op = state.operator.op
 	local n = operator_count()
 	local payload = op_payload(op, n, { t = "linewise" })
-	local sl = editor.cursor().line
+	local cur = editor.cursor()
+	local sl = cur.line
 	local el = clamp(sl + n - 1, 1, line_count())
 	clear_operator()
-	apply_operator(op, sl, 1, el, 1, true, payload)
+	apply_operator(op, sl, 1, el, 1, true, payload, true, cur.col)
 end
 
 local function run_motion_operator(tok, gprefix)
@@ -2611,7 +2709,7 @@ local function run_motion_operator(tok, gprefix)
 		end
 		return
 	end
-	apply_operator(op, sl, sc, el, ec, linewise, payload)
+	apply_operator(op, sl, sc, el, ec, linewise, payload, false, start.col)
 end
 
 local function run_find_operator(op_char, ch)
@@ -2815,6 +2913,9 @@ local function visual_range()
 	if state.mode == "visual_line" then
 		return sl, 1, el, 1, true
 	end
+	if v.cl == el and v.cc > line_len(el) and el < line_count() then
+		return sl, sc, el + 1, 1, false
+	end
 	return sl, sc, el, math.min(ec + 1, line_len(el) + 1), false
 end
 
@@ -2911,6 +3012,13 @@ local function visual_motion(fn, n, had)
 	visual_sync()
 	fn(n, had)
 	visual_capture()
+	if state.mode == "visual" then
+		if state.visual.dollar and state.goal == math.huge then
+			state.visual.cc = line_len(state.visual.cl) + 1
+		else
+			state.visual.dollar = false
+		end
+	end
 	visual_render()
 end
 
@@ -3063,10 +3171,15 @@ local function visual_paste()
 	end
 	editor.replace(sl, a, el, b, repl)
 	editor.end_undo_group()
-	move_to(sl, linewise and first_non_blank(sl) or a)
+	if linewise then move_to(sl, first_non_blank(sl))
+	elseif reg.kind == "char" then
+		local lines = count_newlines(repl)
+		local c = lines > 0 and #runes_of(repl:match("[^\n]*$") or "") or (a + #runes_of(repl) - 1)
+		move_to(sl + lines, math.max(1, c))
+	else move_to(sl, a) end
 end
 
-local function visual_join()
+local function visual_join(with_space)
 	local top, bot = state.visual.al, state.visual.cl
 	if top > bot then
 		local t = top
@@ -3075,7 +3188,7 @@ local function visual_join()
 	end
 	end_visual()
 	move_to(top, 1)
-	join(math.max(2, bot - top + 1), true)
+	join(math.max(2, bot - top + 1), with_space ~= false)
 end
 
 local function visual_indent(op, count)
@@ -3162,9 +3275,9 @@ local function visual_textobject(inner, tok)
 	visual_render()
 end
 
--- `$` in blockwise means "ragged right edge"; everywhere else it is the motion.
+-- Preserve the end-of-line target for dot repeat, even on a shorter row.
 local function visual_dollar(n)
-	if state.mode == "visual_block" then
+	if state.mode == "visual_block" or state.mode == "visual" then
 		state.visual.dollar = true
 	end
 	visual_motion(MOTIONS["$"], n, false)
@@ -3248,7 +3361,7 @@ local function handle_visual(tok)
 		end
 		if tok == "J" then
 			state.count = nil
-			visual_join()
+			visual_join(false)
 			return true
 		end
 		local fn = G_MOTIONS[tok]
@@ -3257,15 +3370,6 @@ local function handle_visual(tok)
 			visual_motion(fn, n, had)
 		else
 			state.count = nil
-		end
-		return true
-	end
-
-	if state.pending == "z" then
-		state.pending = ""
-		state.count = nil
-		if Z_COMMANDS[tok] then
-			reposition(tok)
 		end
 		return true
 	end
@@ -3302,7 +3406,9 @@ local function handle_visual(tok)
 		return true
 	end
 
-	if tok == "g" or tok == "z" then
+	-- Vim has no z-commands in visual mode: z must be ignored, not armed as a
+	-- pending prefix that swallows the next key (fuzzer finding C6).
+	if tok == "g" or tok == "[" or tok == "]" then
 		state.pending = tok
 		return true
 	end
@@ -3477,6 +3583,8 @@ local function replay_insert(tok, text, count, actions)
 			end
 			state.replay_insert_actions(actions)
 		end
+	elseif text and text ~= "" and state.block_insert then
+		state.insert_literal(text)
 	elseif text and text ~= "" then
 		local cur = editor.cursor()
 		local l, c = cur.line, cur.col
@@ -4696,6 +4804,8 @@ local function run_change(p, count)
 			end
 		elseif p.kind == "operator" then
 			run_operator_payload(p, count)
+		elseif p.kind == "visual" then
+			state.run_visual_change(p)
 		end
 	end)
 	state.replaying = false
@@ -5290,9 +5400,12 @@ do
 			if text then reg = { text = text } end
 			if CLIPBOARD_REGISTERS[tok] then
 				-- Core owns clipboard text and its transaction. Close our group
-				-- first, then resume the insert group.
-				editor.end_undo_group()
+				-- first, account for core's step, and resume the insert group.
+				editor.end_undo_group(true)
+				local cur = editor.cursor()
 				ttt.exec_command("editor.paste")
+				local after = editor.cursor()
+				state.vimUndo.push(cur.line, cur.col, after.line, after.col)
 				editor.begin_undo_group()
 				if ctx then ctx.dirty = true end
 			elseif reg and reg.text ~= "" then
@@ -5348,6 +5461,67 @@ do
 
 end
 
+do
+	state.capture_visual_change = function(tok)
+		if not state.visual or state.await_register or state.mark_pending or state.find_pending or state.textobj then return nil end
+		local op, arg, force = nil, nil, false
+		if ESCAPE_TOKENS[tok] then return nil end
+		if state.replace_pending then
+			if not is_printable(tok) then return nil end
+			op, arg = "replace", tok
+		elseif state.pending == "g" then
+			if tok == "u" or tok == "U" or tok == "~" then op, arg = "case", tok
+			elseif tok == "J" then op, arg = "join", false
+			else return nil end
+		elseif state.pending ~= "" then return nil
+		elseif tok == "d" or tok == "x" then op = "d"
+		elseif tok == "c" or tok == "s" then op = "c"
+		elseif tok == "u" or tok == "U" or tok == "~" then op, arg = "case", tok
+		elseif tok == "r" then return nil
+		elseif tok == ">" or tok == "<" or tok == "=" then op, arg = "indent", tok
+		-- Vim 8.2 records the deletion portion of a Visual put for dot-repeat.
+		elseif tok == "p" or tok == "P" then op = "d"
+		elseif tok == "J" then op, arg = "join", true
+		elseif (tok == "I" or tok == "A") and state.mode == "visual_block" then op = tok
+		elseif VISUAL_LINEWISE_OPS[tok] and VISUAL_LINEWISE_OPS[tok] ~= "y" then op, force = VISUAL_LINEWISE_OPS[tok], true
+		else return nil end
+		local sl, sc, el, ec = visual_range()
+		if state.mode == "visual" and state.visual.dollar then
+			el = math.max(state.visual.al, state.visual.cl)
+			ec = line_len(el) + 2
+		end
+		local width = ec - sc
+		if state.mode == "visual_block" then
+			local top, bot, left, right = block_rect()
+			sl, el, sc, width = top, bot, left, right - left + 1
+		end
+		return { kind = "visual", mode = state.mode, op = op, arg = arg, force = force,
+			rows = el - sl + 1, width = math.max(1, width), end_col = math.max(1, ec - 1),
+			dollar = state.visual.dollar or state.goal == math.huge, count = state.count or 1, register = state.register }
+	end
+
+	state.run_visual_change = function(p)
+		local cur = editor.cursor()
+		local logical_end = line_count()
+		if logical_end > cur.line and line_len(logical_end) == 0 then logical_end = logical_end - 1 end
+		local last = math.min(logical_end, cur.line + p.rows - 1)
+		local finish = p.rows == 1 and (cur.col + p.width - 1) or p.end_col
+		if p.mode == "visual_block" then finish = cur.col + p.width - 1 end
+		if p.dollar then finish = max_col(line_runes(last)) + (p.mode == "visual" and 1 or 0) end
+		set_mode(p.mode)
+		state.visual = { al = cur.line, ac = cur.col, cl = last, cc = finish, dollar = p.dollar }
+		state.register = p.register
+		visual_render()
+		if p.op == "case" then visual_case(p.arg == "u" and "lower" or p.arg == "U" and "upper" or "swap")
+		elseif p.op == "replace" then visual_replace_char(p.arg)
+		elseif p.op == "join" then visual_join(p.arg)
+		elseif p.op == "indent" then visual_indent(p.arg, p.count)
+		elseif p.op == "I" or p.op == "A" then handle_visual(p.op == "A" and not p.dollar and "I" or p.op)
+		else visual_operator(p.op, p.force) end
+		if state.mode == "insert" then replay_insert("visual", p.text, 1, p.actions) end
+	end
+end
+
 HANDLERS = {
 	normal = handle_normal,
 	insert = handle_insert,
@@ -5366,6 +5540,7 @@ dispatch = function(tok)
 	if not handler then
 		return false
 	end
+	local visual_change = state.capture_visual_change(tok)
 
 	-- `q` stops recording, and must not be recorded as part of the macro.
 	if state.macro.recording and state.mode == "normal" and tok == "q" and not has_pending() then
@@ -5379,8 +5554,27 @@ dispatch = function(tok)
 	-- Sampled before the handler runs: the `a` of `qa` starts the recording and
 	-- must not become the macro's first key.
 	local was_recording = state.macro.recording
+	-- Backspace can delete text typed before this session; only the pre-key
+	-- cursor can tell whether the core pushed an edit.
+	local pre_bs = nil
+	if typing and state.macro.playing == 0 and (tok == "backspace" or tok == "backspace2") then
+		pre_bs = editor.cursor()
+	end
 
 	local handled = handler(tok)
+	if visual_change then
+		if state.mode == "insert" then
+			local insert = state.insert_ctx
+			if not insert then
+				local cur = editor.cursor()
+				insert = { keys = {}, actions = {}, count = 1, start_line = cur.line, start_col = cur.col }
+				state.insert_ctx = insert
+			end
+			insert.change = visual_change
+		elseif state.mode == "normal" then
+			record_change(visual_change)
+		end
+	end
 
 	-- Insert mode passes printable keys through to the editor, which types them.
 	-- During a macro replay there is no editor doing that, so this does it.
@@ -5399,16 +5593,29 @@ dispatch = function(tok)
 		if tok == "backspace" or tok == "backspace2" then
 			if #ctx.keys > 0 then
 				table.remove(ctx.keys)
+				state.vimUndo.edited()
 			else
 				ctx.dirty = true
+				if pre_bs and (pre_bs.col > 1 or pre_bs.line > 1) then
+					state.vimUndo.edited()
+				end
 			end
 		else
 			local txt = token_text(tok)
 			if txt then
 				ctx.keys[#ctx.keys + 1] = txt
+				state.vimUndo.edited()
 			else
 				ctx.dirty = true
 			end
+		end
+	-- Native multi-cursor typing can bypass the Lua mutation helpers.
+	elseif state.block_insert and typing and not ESCAPE_TOKENS[tok] then
+		if token_text(tok) then
+			state.vimUndo.edited()
+		elseif (tok == "backspace" or tok == "backspace2") and pre_bs
+			and (pre_bs.col > 1 or pre_bs.line > 1) then
+			state.vimUndo.edited()
 		end
 	end
 

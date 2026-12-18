@@ -326,6 +326,94 @@ describe("vim edits: undo and redo", () => {
     // Three separate single-char deletes, then one 3u puts them all back.
     expect(screenAfter(["x", "x", "x", "3u"])).toContain("alpha beta gamma");
   });
+
+  it("keeps undo and redo positions with their file across splits", () => {
+    startVim("left first\nleft second\nleft third\n", "left.txt");
+    createTempFile(dir, "right.txt", "right first\nright second\nright third\n");
+    send(["dd"]);
+    tui.exec("Split: Open to the Side");
+    send([":e right.txt", "<enter>", "3ggdd"]);
+    tui.exec("Split: Focus Left");
+    send(["u"]);
+    const left = tui.snapshot();
+    tui.exec("Split: Focus Right");
+    send(["u"]);
+    const right = tui.snapshot();
+    tui.exec("Split: Focus Left");
+    send(["<ctrl+r>"]);
+    const redo = tui.snapshot();
+    const { snapshots } = tui.run();
+
+    expect(snapshots[left]).toContain("left first");
+    expect(snapshots[left]).not.toContain("right third");
+    expect(pos(snapshots[left])).toBe("1:1");
+    expect(snapshots[right]).toContain("right third");
+    expect(pos(snapshots[right])).toBe("3:1");
+    expect(snapshots[redo]).not.toContain("left first");
+    expect(snapshots[redo]).toContain("right third");
+    expect(pos(snapshots[redo])).toBe("1:1");
+  });
+
+  it("undo still reaches core edits made with Vim disabled", () => {
+    startVim();
+    tui.exec("Vim: Disable Vim Mode");
+    tui.type("Z");
+    tui.exec("Vim: Enable Vim Mode");
+    send(["u"]);
+    const shot = tui.snapshot();
+    const { snapshots } = tui.run();
+    expect(snapshots[shot]).toContain("alpha beta gamma");
+    expect(snapshots[shot]).not.toContain("Zalpha");
+  });
+
+  it("restores the press position after u and Ctrl-R (fuzzer B6)", () => {
+    // d w: change starts at the press position; u and Ctrl-R both land there.
+    expect(posAfter(["d", "w", "u"])).toBe("1:1");
+    expect(posAfter(["d", "w", "u", "<ctrl+r>"])).toBe("1:1");
+    // The undo step is independent of where the cursor moved afterwards.
+    expect(posAfter(["d", "w", "j", "u"])).toBe("1:1");
+    // Charwise: undo returns to the original column.
+    expect(posAfter(["5l", "x", "u"])).toBe("1:6");
+    expect(posAfter(["5l", "x", "u", "<ctrl+r>"])).toBe("1:6");
+    // A delete at the last column: undo lands unclamped, redo clamps.
+    expect(posAfter(["$", "x", "u"])).toBe("1:16");
+    expect(posAfter(["$", "x", "u", "<ctrl+r>"])).toBe("1:15");
+    // A count on u steps once per group.
+    expect(posAfter(["x", "x", "2u"])).toBe("1:1");
+    // u with nothing to undo is a no-op.
+    expect(posAfter(["u"])).toBe("1:1");
+  });
+
+  it("restores the range start after charwise d$ undo and redo", () => {
+    // 2ld$: the range starts at the press column; undo lands there, redo
+    // clamps to the shrunken line.
+    expect(posAfter(["2l", "d", "$", "u"])).toBe("1:3");
+    expect(posAfter(["2l", "d", "$", "u", "<ctrl+r>"])).toBe("1:2");
+    // d0 from mid-line: Vim parks undo/redo at the range start, column 1.
+    expect(posAfter(["4l", "d", "0", "u"])).toBe("1:1");
+    expect(posAfter(["4l", "d", "0", "u", "<ctrl+r>"])).toBe("1:1");
+  });
+
+  it("restores the insert-session start position after u and Ctrl-R", () => {
+    expect(posAfter(["o", "NEW LINE", "<escape>", "u"])).toBe("1:1");
+    // A: insert started at line end + 1; undo clamps to the 16-char line,
+    // redo restores the unclamped column.
+    expect(posAfter(["A", "X", "<escape>", "u"])).toBe("1:16");
+    expect(posAfter(["A", "X", "<escape>", "u", "<ctrl+r>"])).toBe("1:17");
+  });
+
+  it("restores linewise delete positions like Vim", () => {
+    // Doubled dd: first non-blank of the start line, except a press at column 1.
+    expect(posAfter(["j", "d", "d", "u"])).toBe("2:1");
+    expect(posAfter(["j", "d", "d", "u", "<ctrl+r>"])).toBe("2:1");
+    expect(posAfter(["2l", "j", "d", "d", "u"])).toBe("2:3");
+    // Motion form: start line, press column.
+    expect(posAfter(["2l", "d", "2j", "u"])).toBe("1:3");
+    expect(posAfter(["3gg", "d", "k", "u"])).toBe("2:1");
+    // S behaves like the doubled forms.
+    expect(posAfter(["j", "S", "X", "<escape>", "u"])).toBe("2:1");
+    expect(posAfter(["j", "5l", "S", "X", "<escape>", "u"])).toBe("2:3");
+  });
 });
 
 describe("vim edits: indenting", () => {

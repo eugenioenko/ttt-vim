@@ -282,6 +282,10 @@ A replay is not itself recorded, recursion is capped at a depth of 10, and a
 20000-key budget stops a macro that loops without recursing. Each operation in a
 replay is its own undo step, as in Vim.
 
+Undo and redo use ttt's undo stack. Vim Mode remembers the cursor position
+for its own edits separately for each file. Edits made outside Vim Mode
+can still be undone, although cursor positions may differ from Vim.
+
 ### Dot repeat
 
 `.` repeats the last buffer-changing command, and `{count}.` re-runs it with a
@@ -294,6 +298,10 @@ Covered: every operator with every target, the single-key edits (`x`, `X`, `D`,
 with its typed text (`i`, `I`, `a`, `A`, `o`, `O`, `s`, `S`, `C`, `c{motion}`),
 and `R`. A yank changes nothing, so it leaves `.` armed with the previous change
 rather than disarming it.
+
+After a visual edit, `.` applies the operation to a region of the same size
+starting at the cursor. It reuses the original selection shape and ignores
+a new count. A selection ending with `$` extends to the new line ending.
 
 Counts on insert-entry commands work off the same change log: `3i`, `5a` and
 `3o` type their text once and repeat it on `Esc`, all inside one undo step.
@@ -489,9 +497,6 @@ Use the tab bar, File menu or command palette to close a tab while Vim mode is a
   step per repetition, because core opens its own transaction and undo groups do
   not nest. The `vim.clipboard` setting routes plain unnamed yanks/deletes
   through this same `editor.copy` path, so it inherits the same limitations.
-- **`.` does not repeat a visual-mode operator.** Vim re-applies it to a
-  same-sized region from the cursor; here a visual operator records no payload,
-  so `.` keeps repeating the last normal-mode change instead.
 - **A macro only replays keys the plugin owns.** Pass-through keys (arrows,
   `Ctrl-S`, chords) are recorded but do nothing on replay, because the replay
   feeds tokens to the plugin dispatcher rather than to the terminal. Text typed
